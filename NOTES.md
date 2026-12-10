@@ -13,7 +13,8 @@ Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
 - Fork (pushed, CI runs there): https://github.com/iVintageLover/ios-sweet
   (`fork` remote; origin stays dipa-studio/ios-sweet, read-only for us).
   Commits: b41f19c board profile/packer/shim, d40855f shim screen order,
-  then trailer/FDT-test/fb_phys commits.
+  b41fe42 trailer/--dtb/FDT host test, 41bfcd3 live-fb MMU map + docs,
+  95638bb both boot-image DTB layouts. Latest green shim CI: run 48537759768.
 - Built locally on macOS with `aarch64-elf-gcc` + `dtc`:
   `CC=aarch64-elf-gcc OBJCOPY=aarch64-elf-objcopy READELF=aarch64-elf-readelf
   NM=aarch64-elf-nm IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh`
@@ -21,7 +22,13 @@ Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
   Host tools pass: `tools/a52q-pack.py --selftest`, `fdt-test` against both the
   synthetic tree and the real vendor DTB, `mkadt.py --board a52q` and
   `--board sweet`. Shim CI (`.github/workflows/a52q-shim.yml`) is **green** on
-  the fork: run 48536584436 (ubuntu-24.04 + gcc-aarch64-linux-gnu).
+  the fork (ubuntu-24.04 + gcc-aarch64-linux-gnu).
+- Local test of the packer with the *real* vendor DTB (no phone needed):
+  `python3 tools/make-test-fdt.py` for the synthetic tree, or compile
+  `atoll-ab-idp.dts` from a sparse LineageOS sm7125 checkout with
+  `aarch64-elf-gcc -E ... | dtc`, then
+  `tools/a52q-pack.py --stock <stock.img> --kernel shim/out/Image --out ...`
+  and check the DTB bytes survive.
 - Vendor DTB facts (verified by compiling LineageOS sm7125 dts and parsing it
   with the shim reader): boot.img carries the generic base
   `atoll-ab-idp.dtb` (442711 bytes); the a52q trees are dtbo overlays
