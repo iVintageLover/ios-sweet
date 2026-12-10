@@ -65,9 +65,37 @@ and the LineageOS wiki:
   toolchain overrides (`CC/OBJCOPY/READELF/NM`), macOS-awk fix.
 - `tools/bootimg.py`, `tools/a52q-pack.py` — parse a stock Samsung boot image
   and replace only the kernel + ramdisk, preserving the `Image.gz-dtb` layout,
-  header v2 fields, page size and the board DTB. Also writes an Odin AP tar.
+  header v2 fields, page size, the board DTB, Samsung's `SEANDROIDENFORCE`
+  trailer and (optionally) an explicitly supplied DTB. Also writes an Odin AP
+  tar. `--selftest` round-trips a synthetic image.
+- `shim/fdt-test.c`, `tools/make-test-fdt.py` — host test of the FDT reader
+  against a synthetic Qcom-style tree; `--dump` prints exactly what the probe
+  would show.
 - `.github/workflows/a52q-shim.yml` — Ubuntu build of the shim + header sanity
-  checks + validation of the host tools.
+  checks + host tests + validation of the tools. Verified green
+  (run 48536584436).
+
+## What the vendor DTB contains (verified locally)
+
+Compiled the Samsung sm7125 vendor DTs from
+`LineageOS/android_kernel_samsung_sm7125` (aarch64-elf-gcc -E + dtc 1.8.1):
+
+- The **boot.img DTB is the generic base** `atoll-ab-idp.dtb`
+  (`arch/arm64/boot/dts/qcom/atoll-ab-idp.dts`, 442 711 bytes), *not* a
+  per-phone tree. The A52 variants live in `dtbo.img`
+  (`atoll-sec-a52q-{eur,ltn}-overlay-r*.dtbo`, base
+  `SEC_ATOLL_BASE_DTB := ../qcom/atoll-ab-idp.dtb`), which ABL overlays by
+  `qcom,board-id = <34 0>`.
+- That base DTB has **no `/memory@...` nodes and no `/chosen` initrd**: ABL
+  injects both at boot from DDR training and the ramdisk it loaded. This is why
+  the shim must read the live tree — and why the ADT RAM split cannot be fixed
+  until the phone prints it.
+- `cont_splash_region@9c000000` (size `0x1700000`, label
+  `cont_splash_region`) *is* in the base DTB, so the shim finds the real
+  framebuffer even before overlays.
+- The shim's FDT reader parses this 442 KB DT correctly (`--dump`:
+  `SPLASH 0x9c000000 size 0x1700000`, no `MEM` nodes), and the packer
+  reproduces the stock image byte-for-byte in size with the DTB preserved.
 
 ## Samsung boot flow (no `fastboot boot`)
 
@@ -176,13 +204,35 @@ Start with `cpus=6` (the six A55s), as sweet did; the 8-core patch can follow
 once the GIC/PSCI probe looks right. `sweettouch=0 sweetkeys=0` disables the
 not-yet-ported a52q input drivers.
 
+### Kernel build is currently blocked on the Apple toolchain
+
+`xnu.yml` pins `runs-on: macos-14` because xnu-8796 is built with Xcode 15.x's
+`iig`, and the comment in the workflow says Xcode 16's `iig` output is not
+compatible with this xnu. **macOS 14 runner images have since been retired**
+(only `macos-15` — Xcode 16.0-16.4 — and `macos-26` — Xcode 26.x — remain).
+Dispatching the unmodified workflow fails immediately with:
+
+```
+The configuration 'macos-14-arm64-us-default' is not supported
+```
+
+So there is no hosted runner with Xcode 15 / KDK 13.5 any more, and the same is
+true for upstream's sweet builds. Milestone 2 needs one of:
+
+1. a self-hosted macOS runner with Xcode 15.4 + KDK 13.5 (matches upstream),
+2. a compatibility patch for the newer `iig` output, or
+3. porting the tree to a newer XNU (iOS 18 era) that matches current Xcode.
+
+The probe (milestone 1) does **not** need the XNU build: the shim is a plain
+freestanding AArch64 binary and its CI is green.
+
 ## Milestones
 
 | # | Milestone | State |
 | --- | --- | --- |
 | 0 | Board profile, DTB-driven probe shim, boot-image packer, local build | **done in this tree** |
 | 1 | Probe boot on hardware: splash visibility, RAM map, UFS, GIC/PSCI | waiting for the phone |
-| 2 | XNU kernel boot with `mkadt.py --board a52q --highmem` and the sweet patches | next |
+| 2 | XNU kernel boot with `mkadt.py --board a52q --highmem` and the sweet patches | blocked: no hosted Xcode 15/KDK 13.5 (see above) |
 | 3 | iOS root image + UFS/HFS root (same `sweet_ufs` driver) | destructive, needs approval |
 | 4 | Touch: Zinitix ZT7650 protocol + RPMh LDO7 rail | kernel patch |
 | 5 | Buttons: PM6150 PON + PM6150L GPIO8; battery | kernel patch |

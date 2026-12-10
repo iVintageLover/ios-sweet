@@ -10,12 +10,30 @@ Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
   DTB-driven shim probe (splash/RAM/initrd from the live DTB, quadrant
   visibility test, MMU/GIC/PSCI/UFS), `tools/a52q-pack.py` (stock boot.img ->
   new boot.img + Odin tar), `.github/workflows/a52q-shim.yml`.
-- Built locally on macOS with `aarch64-elf-gcc`:
+- Fork (pushed, CI runs there): https://github.com/iVintageLover/ios-sweet
+  (`fork` remote; origin stays dipa-studio/ios-sweet, read-only for us).
+  Commits: b41f19c board profile/packer/shim, d40855f shim screen order,
+  then trailer/FDT-test/fb_phys commits.
+- Built locally on macOS with `aarch64-elf-gcc` + `dtc`:
   `CC=aarch64-elf-gcc OBJCOPY=aarch64-elf-objcopy READELF=aarch64-elf-readelf
   NM=aarch64-elf-nm IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh`
   -> `shim/out/Image` (184320 bytes, ARM64 header image_size == file size).
-  Host tools pass: `tools/a52q-pack.py --selftest`, `mkadt.py --board a52q`
-  and `--board sweet` both build.
+  Host tools pass: `tools/a52q-pack.py --selftest`, `fdt-test` against both the
+  synthetic tree and the real vendor DTB, `mkadt.py --board a52q` and
+  `--board sweet`. Shim CI (`.github/workflows/a52q-shim.yml`) is **green** on
+  the fork: run 48536584436 (ubuntu-24.04 + gcc-aarch64-linux-gnu).
+- Vendor DTB facts (verified by compiling LineageOS sm7125 dts and parsing it
+  with the shim reader): boot.img carries the generic base
+  `atoll-ab-idp.dtb` (442711 bytes); the a52q trees are dtbo overlays
+  (`atoll-sec-a52q-{eur,ltn}-overlay-r*`, board-id 34 0) applied by ABL. The
+  base DTB has **no /memory nodes and no /chosen initrd** (ABL injects them);
+  it does have `cont_splash_region@9c000000` (0x1700000). So the RAM split
+  genuinely cannot be hardcoded before the probe.
+- **Kernel build (milestone 2) is blocked**: `xnu.yml` needs `macos-14`
+  (Xcode 15.x iig) and that runner image is retired; dispatch fails with
+  "configuration 'macos-14-arm64-us-default' is not supported". Options:
+  self-hosted Xcode 15.4 + KDK 13.5, patch xnu for the newer iig output, or
+  move to a newer XNU. Details in `docs/PORT-A52Q.md`.
 - **Not booted on hardware.** No adb/fastboot/heimdall on this Mac and no
   device attached. Samsung ABL has no `fastboot boot`: flash the packed
   `boot.img` to `BOOT` with Heimdall 2.1.0 / Odin (AP), restore the stock

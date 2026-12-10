@@ -355,12 +355,16 @@ static void __attribute__((unused)) psci_line(const char *label, uint64_t fn)
  * Samsung bootloader may move the continuous-splash reserve, and the memory
  * banks depend on the 4/6/8 GB variant.
  */
+static uint64_t fb_phys = FB_PHYS;	/* replaced by the live DTB when present */
+
 static void splash_init(uintptr_t dtb)
 {
 	uint64_t base, size;
 
-	if (fdt_node_reg(dtb, "cont_splash", 0, &base, &size) && base)
+	if (fdt_node_reg(dtb, "cont_splash", 0, &base, &size) && base) {
+		fb_phys = base;
 		con_fb = (volatile uint32_t *)(uintptr_t)base;
+	}
 }
 
 static void dump_dtb(uintptr_t dtb)
@@ -431,7 +435,7 @@ void shim_main(uint64_t dtb)
 	delay_ms(1000);
 
 	stage = "mmu enable";
-	int rc = mmu_enable(&mi);
+	int rc = mmu_enable(&mi, fb_phys);
 	if (rc)
 		con_clear(RED);
 
@@ -446,7 +450,7 @@ void shim_main(uint64_t dtb)
 	con_hex2("PARANGE", "mmfr0=", rsr("id_aa64mmfr0_el1") & 0xf, "tg16=", (rsr("id_aa64mmfr0_el1") >> 20) & 0xf);
 	con_skip();
 	con_hex("PAR img", mmu_probe((uintptr_t)shim_main));
-	con_hex("PAR fb", mmu_probe(FB_PHYS + 0x1000));
+	con_hex("PAR fb", mmu_probe(fb_phys + 0x1000));
 	con_hex("PAR gic", mmu_probe(GICD_BASE));
 	con_skip();
 
