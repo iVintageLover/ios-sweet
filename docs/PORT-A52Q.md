@@ -1,0 +1,223 @@
+# Porting ios-sweet to the Galaxy A52 4G (`a52q`, SM-A525F)
+
+Status: **bring-up scaffolding ready; no boot on hardware yet.** This document
+records the target's hardware, what has been changed in this tree, and the
+exact first-boot procedure. Every claim below is labelled either *from the
+vendor kernel sources* or *unknown until the probe boot*.
+
+## Why this port is plausible
+
+`a52q` is Qualcomm **SM7125 (Snapdragon 720G)**, the sibling of sweet's
+**SM7150 (Snapdragon 732G)**. Both are "atoll"-generation SoCs with the same
+Qualcomm boot architecture, and the addresses ios-sweet depends on match the
+A52's vendor device tree:
+
+| Item | sweet (SM7150) | a52q (SM7125) | Source |
+| --- | --- | --- | --- |
+| GIC distributor | `0x17a00000` | `0x17a00000` | `atoll.dtsi` |
+| GIC redistributors | `0x17a60000` + 8×`0x20000` | same | `atoll.dtsi` |
+| Arch timer | 19.2 MHz, virt PPI 3 → INTID 19 | same | `atoll.dtsi` timer node |
+| UFS host | `ufshc@1d84000` | `ufshc@1d84000` (+ ICE `1d90000`) | `atoll.dtsi` |
+| Continuous splash FB | `0x9c000000`, 1080×2400, stride 4320 | `0x9c000000`, size `0x1700000` | `atoll.dtsi`, `atoll-sec-common.dtsi` |
+| Touch QUP | GENI SE7 `0xa84000` | GENI SE7 `0xa84000` | `atoll-qupv3.dtsi` |
+| CPU | 6× A55 + 2× A76, MPIDR Aff1 0..7 | 6× Kryo 465 Silver + 2× Gold, same layout | `atoll.dtsi` |
+| PSCI conduit | `smc` | `smc` (Qualcomm) | expected |
+
+That is why this port starts from the sweet kernel patches almost unchanged:
+the first real differences are the display panel, the touch controller and the
+Samsung flashing flow.
+
+## Target hardware (Galaxy A52 4G, SM-A525F)
+
+From `LineageOS/android_kernel_samsung_sm7125` (`atoll-sec-a52q*` overlays)
+and the LineageOS wiki:
+
+- SoC: SM7125, Snapdragon 720G. 2× Cortex-A76 @ 2.3 GHz + 6× Cortex-A55
+  @ 1.8 GHz, Adreno 618.
+- RAM: 4/6/8 GB variants. ios-sweet wants the high bank above 4 GiB, so the
+  6/8 GB variants are the realistic targets.
+- Storage: UFS 2.1.
+- Display: Samsung **S6E3FC3 AMS646YD04** FHD+ (1080×2400) octa panel.
+  - The vendor DTS uses `dsi_panel_S6E3FC3_AMS646YD04_fhd_octa_cmd.dtsi`
+    (**command mode**, DSC). The bootloader's splash panel is
+    `dsi_panel_PBA_BOOTING_fhd_video.dtsi` (**video mode**).
+  - Panel reset: TLMM GPIO 8; TE: TLMM GPIO 10.
+- Touch: **Zinitix ZT7650** on `qupv3_se7_i2c` (GENI SE7, `0xa84000`),
+  I²C address `0x20`, IRQ TLMM GPIO 9, AVDD `pm6150l_l7` (3.0 V RPMh LDO7),
+  firmware `tsp_zinitix/zt7650_a52.bin`.
+  (The A52 also ships an STM FTS variant; its node is disabled on this board
+  file, but check the live DTB if the probe finds no Zinitix.)
+- Buttons: power and volume-down on PM6150 PON; volume-up on PM6150L GPIO 8.
+- Fingerprint: Goodix GW9558 over SPI (out of scope).
+
+## What changed in this tree
+
+- `tools/boards.py` — one board profile (`sweet`, `a52q`) for MKADT and the
+  shim build, with sources for each value.
+- `tools/mkadt.py --board a52q` — Kryo 465 CPU nodes, SM7125 compatible
+  strings, A52 framebuffer/UFS/GIC values, `--dram-base/--dram-size`
+  overrides until the live DTB confirms the RAM split.
+- `shim/` — the probe shim now reads the framebuffer address, RAM banks and
+  initrd from the **live DTB** instead of assuming sweet's layout, dumps them
+  on screen, paints four colored quadrants (does ABL's display still scan
+  out?), then runs the MMU/GIC/PSCI/UFS probes and reboots after 40 s.
+- `shim/build.sh` — `IMAGE_ONLY=1` (no stock DTB needed), `BOARD=a52q`,
+  toolchain overrides (`CC/OBJCOPY/READELF/NM`), macOS-awk fix.
+- `tools/bootimg.py`, `tools/a52q-pack.py` — parse a stock Samsung boot image
+  and replace only the kernel + ramdisk, preserving the `Image.gz-dtb` layout,
+  header v2 fields, page size and the board DTB. Also writes an Odin AP tar.
+- `.github/workflows/a52q-shim.yml` — Ubuntu build of the shim + header sanity
+  checks + validation of the host tools.
+
+## Samsung boot flow (no `fastboot boot`)
+
+Samsung ABL has no fastboot. A custom kernel must be written to the `BOOT`
+partition in download mode:
+
+```
+ABL (unlocked) -> download mode
+  -> Heimdall 2.1.0 / Odin / Odin4  flash --BOOT out/boot.img
+     -> ABL: gunzip(shim Image) + appended board DTB, x0 = DTB
+        -> shim probe (this milestone)  [XNU payload later]
+```
+
+Flashing `boot` does not touch `userdata`, but a wrong image leaves the phone
+booting nothing until the stock `boot.img` is flashed back. **Back up
+`boot.img`, `dtbo.img`, `vbmeta.img`, `persist` and the modem partitions
+first.** Unlocking the bootloader itself wipes data and trips Knox; iOS-root
+bring-up later *will* overwrite `userdata` (that step needs an explicit
+go-ahead).
+
+Tools:
+
+- **Heimdall 2.1.0** (Linux/macOS; older 1.4.2/2.0.2 builds fail on this
+  device). `heimdall print-pit --no-reboot` → the partition is `BOOT`.
+- **Odin** on Windows, or **Odin4** on Linux, AP slot, with auto-reboot off.
+- LineageOS installs `vbmeta.img` first on this device; if the phone still
+  verifies, flash the LineageOS `vbmeta.img` (test key, `--flags 3`) once.
+
+## Build the probe
+
+macOS (verified):
+
+```sh
+brew install aarch64-elf-gcc
+CC=aarch64-elf-gcc OBJCOPY=aarch64-elf-objcopy \
+READELF=aarch64-elf-readelf NM=aarch64-elf-nm \
+IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh
+```
+
+Linux/CI: `IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh` with
+`gcc-aarch64-linux-gnu`.
+
+Pack it around the phone's **own** stock boot image:
+
+```sh
+python3 tools/a52q-pack.py \
+    --stock backup/boot.img \
+    --kernel shim/out/Image \
+    --out out/boot.img \
+    --tar out/AP_a52q_probe.tar
+```
+
+Inspect the result (optional): `python3 tools/bootimg.py out/boot.img`.
+
+Flash:
+
+```sh
+heimdall print-pit --no-reboot          # confirm "Partition Name: BOOT"
+heimdall flash --BOOT out/boot.img      # or Odin AP = AP_a52q_probe.tar
+```
+
+Restore Android at any time with `heimdall flash --BOOT backup/boot.img`.
+
+## What the first probe boot answers
+
+Photograph the screen; the shim prints, in order:
+
+1. `DTB at=… size=…` — ABL passed a live device tree.
+2. `SPLASH` / `SPLSZ` — the continuous-splash reserve it found (expect
+   `0x9C000000` / `0x1700000`).
+3. `MEM` / `MEMSZ` pairs — the real RAM banks (this fixes the ADT's
+   `dram-base`/`dram-size` for the 4/6/8 GB variant).
+4. Four colored quadrants — **visibility test**. If they show, ABL's
+   video-mode PBA panel is still scanning out and the framebuffer console
+   works. If not, the panel is in command mode: the port needs a DSI refresh
+   path (or to keep the bootloader's video-mode configuration alive) before
+   any on-screen debugging.
+5. `INITRD`, `LOADER` — the ramdisk range and whether it contains a payload.
+6. `UFS` probe lines — the UFS host ABL left running is usable read-only.
+7. `MMU`, `PSCI`, `GIC`, `VTIMER`, `SGI1` — 16K granule, `smc` PSCI and
+   Group-1 interrupts, i.e. everything the sweet kernel patches rely on.
+
+The shim reboots 40 s after the last line (PSCI `SYSTEM_RESET`), returning to
+Android.
+
+## Milestone 2: the XNU payload (after the probe)
+
+Build the kernel with the existing workflow (machine config `SWEET`), then:
+
+```sh
+# RAM numbers from the probe's MEM lines; the 6 GB default is sweet's split.
+python3 tools/mkadt.py out/a52q.adt --board a52q --highmem \
+    --dram-base 0x100000000 --dram-size 0xfcc00000
+
+python3 tools/mkpayload.py xnu/out/kernel.development.sweet out/a52q.adt out/payload.bin \
+  --cmdline 'debug=0xc serial=3 cpus=6 keepsyms=1 -enable_kprintf_spam -noprogress
+             rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1
+             wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1
+             wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30'
+
+python3 tools/a52q-pack.py --stock backup/boot.img --kernel shim/out/Image \
+    --payload out/payload.bin --out out/boot.img --tar out/AP_a52q_xnu.tar
+```
+
+Start with `cpus=6` (the six A55s), as sweet did; the 8-core patch can follow
+once the GIC/PSCI probe looks right. `sweettouch=0 sweetkeys=0` disables the
+not-yet-ported a52q input drivers.
+
+## Milestones
+
+| # | Milestone | State |
+| --- | --- | --- |
+| 0 | Board profile, DTB-driven probe shim, boot-image packer, local build | **done in this tree** |
+| 1 | Probe boot on hardware: splash visibility, RAM map, UFS, GIC/PSCI | waiting for the phone |
+| 2 | XNU kernel boot with `mkadt.py --board a52q --highmem` and the sweet patches | next |
+| 3 | iOS root image + UFS/HFS root (same `sweet_ufs` driver) | destructive, needs approval |
+| 4 | Touch: Zinitix ZT7650 protocol + RPMh LDO7 rail | kernel patch |
+| 5 | Buttons: PM6150 PON + PM6150L GPIO8; battery | kernel patch |
+| 6 | Display: cmd-mode panel presentation (may need DSI kick / TE) | research |
+| 7 | GPU/audio/Wi-Fi | out of scope (upstream has no GPU either) |
+
+## Known risks / unknowns
+
+- **Splash visibility** is the single most important unknown. The A52 panel is
+  command mode; if ABL puts the DSI controller to sleep before jumping to the
+  kernel, writes to `0x9C000000` are invisible and the port needs a display
+  driver much earlier. The quadrant test decides this on the first boot.
+- **ABL may not zero-pad the decompressed Image.** The shim's `.bss` and stack
+  are part of `image_size` (the file is padded to `_end`), so a correct gunzip
+  gives zeroed bytes; no runtime relocation is used (the image is
+  position-independent).
+- **UFS left running** by ABL is an assumption inherited from sweet; the probe
+  checks it.
+- **RAM split** differs by variant; do not hardcode the ADT values before the
+  probe prints the `MEM` nodes.
+- **AVB/vbmeta**: LineageOS uses a test-key `vbmeta.img` with verification
+  disabled. If the unlocked A52 still refuses the unsigned boot image, flash
+  that `vbmeta.img` first (Odin/Heimdall) — the phone's own vbmeta backup stays
+  untouched.
+- **Samsung firmware dependence**: the DTB inside `boot.img` must match the
+  installed bootloader closely enough for DTBO overlay application. Always
+  pack against the phone's current stock `boot.img`.
+
+## Artifacts to collect before milestone 1
+
+From the phone (download mode + Heimdall, or the matching AP firmware):
+
+- `boot.img`, `dtbo.img`, `vbmeta.img`
+- `persist`, `modemst1`, `modemst2`, `fsg`, `fsc` (calibration; never commit)
+- The exact build number (`Settings → About → Software information`) and the
+  RAM variant.
+
+Keep these under `backup/` (git-ignored).

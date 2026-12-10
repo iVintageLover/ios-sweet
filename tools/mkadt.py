@@ -2,12 +2,15 @@
 """Build the minimal Apple Device Tree that the SWEET xnu needs to boot.
 
 Only what the early boot path actually reads (see NOTES.md); every MMIO
-address comes from the sweet live FDT. Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--highmem]
+address comes from the board profile (tools/boards.py) and, for sweet, the
+live FDT. Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--highmem]
+                             [--board sweet|a52q] [--dram-base N] [--dram-size N]
 """
 import hashlib, os, struct, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adt  # noqa: E402
+import boards  # noqa: E402
 
 # Kernel-managed RAM: above every Qualcomm XPU carve-out (see NOTES.md)
 PHYS_BASE = 0xb0000000
@@ -18,9 +21,10 @@ MEM_SIZE = 0x4d000000
 # and the kernel hangs right after "kdp_core zlib memory" — reproduced on QEMU
 # and independently on ios-fajita.
 PANIC_LOG_SIZE = 0x100000
-# --highmem (phone only): the whole upper DDR bank. The live FDT memory node is
-# <0x80000000 2G>, <0x1_00000000 0xfcc00000>; every fixed reserved-memory
-# carve-out is in the low bank and the dynamic pools are limited below 4G.
+# --highmem (phone only): the whole upper DDR bank. On sweet the live FDT
+# memory node is <0x80000000 2G>, <0x1_00000000 0xfcc00000>; every fixed
+# reserved-memory carve-out is in the low bank and the dynamic pools are
+# limited below 4G.
 HIGH_PHYS_BASE = 0x100000000
 HIGH_MEM_SIZE = 0xfcc00000
 # /arm-io children are relative to this; it must not be 0 (serial_init bails)
@@ -74,13 +78,26 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, highmem=False):
+def build(seed=None, qemu=False, highmem=False, board='sweet', dram=None):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
-    phys_base, mem_size = (HIGH_PHYS_BASE, HIGH_MEM_SIZE) if highmem else (PHYS_BASE, MEM_SIZE)
+    prof = boards.get(board)
+    phys_base, mem_size = (prof['high_phys_base'], prof['high_mem_size']) if highmem else (PHYS_BASE, MEM_SIZE)
+    if highmem and dram:
+        phys_base, mem_size = dram
     # Carve the panic log off the top so the kernel never allocates over it.
     panic_base = phys_base + mem_size - PANIC_LOG_SIZE
     mem_size -= PANIC_LOG_SIZE
-    gicd, gicr, timebase = (QEMU_GICD, QEMU_GICR, QEMU_TIMEBASE) if qemu else (GICD, GICR, TIMEBASE)
+    if qemu:
+        gicd, gicr, timebase = QEMU_GICD, QEMU_GICR, QEMU_TIMEBASE
+        fb, fb_size, ufs, soc_base = FB, FB_SIZE, UFS, SOC_BASE
+        fb_w, fb_h, fb_stride = FB_W, FB_H, FB_STRIDE
+        cpu_compatible, big_clock, little_clock = 'qcom,kryo470', 2304000000, 1804800000
+    else:
+        gicd, gicr, timebase = prof['gicd'], prof['gicr'], prof['timebase']
+        fb, fb_size, ufs, soc_base = prof['fb'], prof['fb_size'], prof['ufs'], SOC_BASE
+        fb_w, fb_h, fb_stride = prof['fb_w'], prof['fb_h'], prof['fb_stride']
+        cpu_compatible = prof['cpu_compatible']
+        big_clock, little_clock = prof['big_clock'], prof['little_clock']
     seed = seed if seed is not None else os.urandom(64)
     phandle = iter(range(1, 1000))
     ph = lambda: ('AAPL,phandle', u32(next(phandle)))
@@ -138,7 +155,7 @@ def build(seed=None, qemu=False, highmem=False):
         cpu_nodes.append(node(f'cpu{core}', [
             ph(),
             ('device_type', cstr('cpu')),
-            ('compatible', cstr('qcom,kryo470') + cstr('ARM,v8')),
+            ('compatible', cstr(cpu_compatible) + cstr('ARM,v8')),
             ('reg', u32(core << 8)),  # actual MPIDR Aff1:Aff0, NOT logical ID
             ('cpu-id', u32(core)),   # descriptive: XNU assigns IDs by DT order
             ('cluster-id', u32(0)),  # descriptive; see ml_parse_cpu_topology
@@ -149,7 +166,7 @@ def build(seed=None, qemu=False, highmem=False):
             ('l3-cache-id', u32(0)),     # shared L3
             ('state', cstr('running' if core == 0 else 'stopped')),
             ('timebase-frequency', u32(timebase)),
-            ('clock-frequency', u32(2304000000 if core >= 6 else 1804800000)),
+            ('clock-frequency', u32(big_clock if core >= 6 else little_clock)),
             ('bus-frequency', u32(100000000)),
             ('memory-frequency', u32(1866000000)),
             ('peripheral-frequency', u32(timebase)),
@@ -163,7 +180,7 @@ def build(seed=None, qemu=False, highmem=False):
         ('compatible', cstr('arm,gic-v3')),
         ('interrupt-controller', b''),
         ('virtual-timer-intid', u32(QEMU_VTIMER_INTID if qemu else VTIMER_INTID)),
-        ('reg', u64(gicd - SOC_BASE, GICD_SIZE, gicr - SOC_BASE, GICR_SIZE)),
+        ('reg', u64(gicd - soc_base, GICD_SIZE, gicr - soc_base, GICR_SIZE)),
     ])
     arm_io = node('arm-io', [
         ph(),
@@ -171,7 +188,7 @@ def build(seed=None, qemu=False, highmem=False):
         ('compatible', cstr('sweet-io') + cstr('arm-io')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-        ('ranges', u64(0, SOC_BASE, 0x100000000 - SOC_BASE)),
+        ('ranges', u64(0, soc_base, 0x100000000 - soc_base)),
     ], [gic,
         # No hardware: watchdogd checks IODeviceTree:/arm-io/wdt for no-pmu and
         # otherwise crashes trying to set the PMU boot stage (customer builds
@@ -191,17 +208,17 @@ def build(seed=None, qemu=False, highmem=False):
 
     fbcon = node('sweet-fbcon', [
         ph(),
-        ('reg', u64(FB, FB_SIZE)),
-        ('width', u32(FB_W)),
-        ('height', u32(FB_H)),
-        ('stride', u32(FB_STRIDE)),
+        ('reg', u64(fb, fb_size)),
+        ('width', u32(fb_w)),
+        ('height', u32(fb_h)),
+        ('stride', u32(fb_stride)),
     ])
 
     # bsd/dev/sweet_ufs.c: the UFS host ABL leaves running (absolute physical reg).
     ufs = node('sweet-ufs', [
         ph(),
         ('compatible', cstr('qcom,ufshc')),
-        ('reg', u64(UFS, UFS_SIZE)),
+        ('reg', u64(ufs, prof['ufs_size'])),
     ])
 
     # pmap_compute_max_asids requires the node even when no overrides are set.
@@ -231,7 +248,9 @@ def build(seed=None, qemu=False, highmem=False):
     # (iPhone10,3). 'xiaomi,sweet' stays for SweetPlatformExpert matching.
     return node('device-tree', [
         ph(),
-        ('compatible', cstr('D22AP') + cstr('iPhone10,3') + cstr('xiaomi,sweet') + cstr('qcom,sm7150') + cstr('AppleARM')),
+        ('compatible', cstr('D22AP') + cstr('iPhone10,3') + cstr('xiaomi,sweet') + cstr(prof['soc']) +
+                       (cstr('samsung,' + prof['name']) if prof['name'] != 'sweet' else b'') +
+                       cstr('AppleARM')),
         ('model', cstr('iPhone10,3')),
         ('target-type', cstr('D22')),
         ('target-sub-type', cstr('D22AP')),
@@ -242,9 +261,26 @@ def build(seed=None, qemu=False, highmem=False):
 
 
 if __name__ == '__main__':
-    root = build(qemu='--qemu' in sys.argv, highmem='--highmem' in sys.argv)
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('out')
+    ap.add_argument('--board', default='sweet', choices=sorted(boards.BOARDS))
+    ap.add_argument('--qemu', action='store_true')
+    ap.add_argument('--highmem', action='store_true')
+    ap.add_argument('--dram-base', type=lambda v: int(v, 0),
+                    help='override the high-bank base (with --highmem)')
+    ap.add_argument('--dram-size', type=lambda v: int(v, 0),
+                    help='override the high-bank size (with --highmem)')
+    ap.add_argument('--dump', action='store_true')
+    a = ap.parse_args()
+    dram = None
+    if a.dram_base is not None or a.dram_size is not None:
+        if a.dram_base is None or a.dram_size is None:
+            ap.error('--dram-base and --dram-size go together')
+        dram = (a.dram_base, a.dram_size)
+    root = build(qemu=a.qemu, highmem=a.highmem, board=a.board, dram=dram)
     blob = adt.serialize(root)
-    open(sys.argv[1], 'wb').write(blob)
-    if '--dump' in sys.argv:
+    open(a.out, 'wb').write(blob)
+    if a.dump:
         adt.dump(adt.parse(blob)[0])
-    print(f'{sys.argv[1]}: {len(blob)} bytes', file=sys.stderr)
+    print(f'{a.out}: {len(blob)} bytes ({a.board})', file=sys.stderr)

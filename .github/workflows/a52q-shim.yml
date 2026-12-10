@@ -1,0 +1,57 @@
+name: a52q-shim
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [a52q, main]
+    paths:
+      - "shim/**"
+      - "tools/**"
+      - ".github/workflows/a52q-shim.yml"
+  pull_request:
+    paths:
+      - "shim/**"
+      - "tools/**"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu cpio
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Validate repo and host tools
+        run: |
+          python3 tools/validate-repo.py
+          python3 tools/a52q-pack.py --selftest
+          python3 tools/mkadt.py /tmp/a52q.adt --board a52q --highmem
+          python3 tools/mkadt.py /tmp/sweet.adt --board sweet --highmem
+
+      - name: Build shim
+        run: IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh
+
+      - name: Sanity-check the ARM64 Image header
+        run: |
+          python3 - <<'EOF'
+          import struct
+          b = open('shim/out/Image','rb').read()
+          code0, = struct.unpack_from('<I', b, 0)
+          image_size, = struct.unpack_from('<Q', b, 0x10)
+          magic = b[0x38:0x3c]
+          assert magic == b'ARM\x64', magic
+          assert image_size == len(b), (hex(image_size), len(b))
+          assert code0 & 0xfc000000 == 0x14000000, hex(code0)  # b _start
+          print(f'ok: {len(b)} bytes, image_size {image_size:#x}, magic {magic!r}')
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a52q-shim-Image
+          path: shim/out/Image
+          retention-days: 30

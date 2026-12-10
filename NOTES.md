@@ -1,5 +1,40 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52q PORT HANDOFF (2026-12-10, read first for the Samsung port) <<<
+
+Target: Samsung Galaxy A52 4G (`a52q`, SM-A525F), Qualcomm SM7125 /
+Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
+`docs/PORT-A52Q.md`. Summary:
+
+- Repo state: board profile (`tools/boards.py`), `mkadt.py --board a52q`,
+  DTB-driven shim probe (splash/RAM/initrd from the live DTB, quadrant
+  visibility test, MMU/GIC/PSCI/UFS), `tools/a52q-pack.py` (stock boot.img ->
+  new boot.img + Odin tar), `.github/workflows/a52q-shim.yml`.
+- Built locally on macOS with `aarch64-elf-gcc`:
+  `CC=aarch64-elf-gcc OBJCOPY=aarch64-elf-objcopy READELF=aarch64-elf-readelf
+  NM=aarch64-elf-nm IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh`
+  -> `shim/out/Image` (184320 bytes, ARM64 header image_size == file size).
+  Host tools pass: `tools/a52q-pack.py --selftest`, `mkadt.py --board a52q`
+  and `--board sweet` both build.
+- **Not booted on hardware.** No adb/fastboot/heimdall on this Mac and no
+  device attached. Samsung ABL has no `fastboot boot`: flash the packed
+  `boot.img` to `BOOT` with Heimdall 2.1.0 / Odin (AP), restore the stock
+  `boot.img` to go back. Back up boot/dtbo/vbmeta/persist first.
+- Blocking unknowns, in order: (1) does ABL keep the PBA **video-mode** DSI
+  running so writes to `0x9C000000` are visible (quadrant test)? (2) the real
+  RAM split per variant (probe prints `MEM` nodes); (3) UFS left enabled by
+  ABL; (4) ABL accepting the gzipped PIE shim as vendor kernel.
+- Hardware deltas vs sweet (all from the LineageOS sm7125 vendor tree):
+  panel S6E3FC3 AMS646YD04 1080x2400 **command mode** (bootloader splash uses
+  video mode); touch Zinitix **ZT7650 @0x20** on the same SE7 `0xa84000`
+  (sweet: Goodix GT9896 @0x5d), IRQ tlmm GPIO9, AVDD PM6150L **LDO7**;
+  volume-up on PM6150L GPIO8; UFS/GIC/timer/splash addresses identical.
+- Next concrete action: get the phone's stock `boot.img` + `dtbo.img` +
+  variant, pack the probe, flash `BOOT`, photograph the probe screen. Then
+  set the ADT dram values from the printed `MEM` nodes and boot the sweet
+  kernel with `cpus=6` first.
+
+
 ## Agent handoff / active work (2026-10-15, latest)
 
 ### >>> UPDATE 2026-10-18 (read first, then the 10-17 handoff below) <<<

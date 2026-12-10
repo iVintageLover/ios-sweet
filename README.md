@@ -4,6 +4,12 @@
 
 This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generation) to the Xiaomi Redmi Note 10 Pro (`sweet`, Qualcomm SM7150 / Snapdragon 732G). On top of it runs the **unmodified iOS 16.7.16 (20H392) userland of the iPhone X**: launchd, the system daemons, backboardd, SpringBoard and the stock apps.
 
+> **Port in progress: Galaxy A52 4G (`a52q`, SM-A525F, SM7125).** This fork adds
+> the board profile, a DTB-driven bring-up probe shim and a Samsung boot-image
+> packer; see [`docs/PORT-A52Q.md`](docs/PORT-A52Q.md). Nothing has been booted
+> on the A52 yet. The sweet instructions below still apply to the original
+> device; the A52 uses Odin/Heimdall instead of `fastboot boot`.
+
 As of **2026-10-18** the phone boots to the **iOS home screen**. You can unlock it, open Settings, pull down Control Center and the notification center, and use the touchscreen and the hardware buttons. Rendering runs entirely on the CPU; there is no GPU driver.
 
 > Experimental bring-up, not a usable phone OS. Many things are missing or stubbed (see below), and Apple's security model is mostly switched off. It installs into the `userdata` partition and so **erases Android's user data**.

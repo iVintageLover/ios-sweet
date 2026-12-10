@@ -1,6 +1,7 @@
 /*
  * Just enough flattened-device-tree parsing to find what ABL put in
- * /chosen (initrd location). Big-endian, 4-byte aligned tokens.
+ * /chosen (initrd location), in /memory and in /reserved-memory
+ * (continuous splash framebuffer). Big-endian, 4-byte aligned tokens.
  */
 #include "fdt.h"
 
@@ -23,6 +24,14 @@ static int streq(const char *a, const char *b)
 	return *a == *b;
 }
 
+static int startswith(const char *s, const char *p)
+{
+	while (*p)
+		if (*s++ != *p++)
+			return 0;
+	return 1;
+}
+
 static uintptr_t align4(uintptr_t a)
 {
 	return (a + 3) & ~3UL;
@@ -36,12 +45,72 @@ static uintptr_t skip_str(uintptr_t p)
 	return p + 1;
 }
 
+uint32_t fdt_totalsize(uintptr_t fdt)
+{
+	if (!fdt || be32(fdt) != FDT_MAGIC)
+		return 0;
+	return be32(fdt + 4);
+}
+
+/* Property `prop` of the `nth` node whose name starts with `prefix`. */
+static int fdt_find_n(uintptr_t fdt, const char *prefix, int nth,
+		      const char *prop, uintptr_t *val)
+{
+	if (!fdt || be32(fdt) != FDT_MAGIC)
+		return -1;
+	uintptr_t p = fdt + be32(fdt + 8);		/* off_dt_struct */
+	uintptr_t strings = fdt + be32(fdt + 12);	/* off_dt_strings */
+	int depth = 0, seen = 0, md = -1;
+
+	for (;;) {
+		uint32_t tok = be32(p);
+		p += 4;
+		switch (tok) {
+		case FDT_BEGIN_NODE: {
+			const char *name = (const char *)p;
+			depth++;
+			if (md < 0 && startswith(name, prefix)) {
+				if (seen++ == nth) {
+					if (!prop) {	/* return the name */
+						*val = p;
+						return 0;
+					}
+					md = depth;
+				}
+			}
+			p = align4(skip_str(p));
+			break;
+		}
+		case FDT_END_NODE:
+			if (depth == md)
+				md = -1;
+			depth--;
+			break;
+		case FDT_PROP: {
+			uint32_t len = be32(p), nameoff = be32(p + 4);
+			uintptr_t v = p + 8;
+			if (depth == md && prop &&
+			    streq((const char *)(strings + nameoff), prop)) {
+				*val = v;
+				return (int)len;
+			}
+			p = align4(v + len);
+			break;
+		}
+		case FDT_NOP:
+			break;
+		default:
+			return -1;
+		}
+	}
+}
+
 int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
 {
 	if (!fdt || be32(fdt) != FDT_MAGIC)
 		return 0;
-	uintptr_t p = fdt + be32(fdt + 8);		/* off_dt_struct */
-	uintptr_t strings = fdt + be32(fdt + 12);	/* off_dt_strings */
+	uintptr_t p = fdt + be32(fdt + 8);
+	uintptr_t strings = fdt + be32(fdt + 12);
 	int depth = 0, in_chosen = 0;
 
 	for (;;) {
@@ -81,4 +150,28 @@ int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
 			return 0;
 		}
 	}
+}
+
+int fdt_node_prop(uintptr_t fdt, const char *prefix, const char *prop,
+		  uintptr_t *val)
+{
+	return fdt_find_n(fdt, prefix, 0, prop, val);
+}
+
+int fdt_node_reg(uintptr_t fdt, const char *prefix, int index,
+		 uint64_t *base, uint64_t *size)
+{
+	uintptr_t val;
+	int len = fdt_find_n(fdt, prefix, index, "reg", &val);
+
+	if (len == 16) {
+		*base = (uint64_t)be32(val) << 32 | be32(val + 4);
+		*size = (uint64_t)be32(val + 8) << 32 | be32(val + 12);
+	} else if (len == 8) {
+		*base = be32(val);
+		*size = be32(val + 4);
+	} else {
+		return 0;
+	}
+	return 1;
 }

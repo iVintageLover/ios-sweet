@@ -10,6 +10,7 @@
 #include "console.h"
 #include "mmu.h"
 #include "loader.h"
+#include "fdt.h"
 #include "ufs.h"
 
 #define IMEM_RESTART_REASON	0x146aa65cUL	/* qcom,msm-imem restart_reason@65c */
@@ -347,38 +348,75 @@ static void __attribute__((unused)) psci_line(const char *label, uint64_t fn)
 	con_hex2(label, "feat=", smc(PSCI_FEATURES, fn, 0, 0), 0, 0);
 }
 
-static uint64_t scratch[8192];	/* 64KB, lives in our (later cacheable) image */
-
-static uint64_t ticks_fill(uint32_t c)
+/*
+ * Board bring-up: take the framebuffer and the RAM map from the live DTB
+ * ABL passes in x0 instead of assuming the sweet layout. SM7125 (a52q) and
+ * SM7150 (sweet) share the Qcom atoll display and memory layout, but the
+ * Samsung bootloader may move the continuous-splash reserve, and the memory
+ * banks depend on the 4/6/8 GB variant.
+ */
+static void splash_init(uintptr_t dtb)
 {
-	uint64_t t = now();
-	con_clear(c);
-	return now() - t;
+	uint64_t base, size;
+
+	if (fdt_node_reg(dtb, "cont_splash", 0, &base, &size) && base)
+		con_fb = (volatile uint32_t *)(uintptr_t)base;
 }
 
-static uint64_t ticks_mem(void)
+static void dump_dtb(uintptr_t dtb)
 {
-	uint64_t t = now();
-	for (int pass = 0; pass < 16; pass++)
-		for (int i = 0; i < 8192; i++)
-			scratch[i] = scratch[i] * 3 + i;
-	return now() - t;
+	uint64_t base, size;
+	uint32_t total = fdt_totalsize(dtb);
+
+	con_hex2("DTB", "at=", (uint32_t)dtb, "size=", total);
+	if (fdt_node_reg(dtb, "cont_splash", 0, &base, &size)) {
+		con_hex("SPLASH", base);
+		con_hex("SPLSZ", size);
+	} else {
+		con_str("SPLASH", "absent, using 0x9C000000");
+	}
+	for (int i = 0; i < 4; i++) {
+		if (!fdt_node_reg(dtb, "memory@", i, &base, &size)) {
+			/* Some ABLs emit a bare "memory" node. */
+			if (i || !fdt_node_reg(dtb, "memory", 0, &base, &size))
+				break;
+		}
+		con_hex("MEM", base);
+		con_hex("MEMSZ", size);
+	}
 }
 
-static uint32_t to_us(uint64_t ticks)
+/* Is the ABL display pipeline still scanning out our writes? Four quadrants. */
+static void splash_test(void)
 {
-	return ticks * 10 / 192;	/* 19.2 MHz */
+	for (int y = 0; y < FB_H; y++) {
+		volatile uint32_t *line = con_fb + y * (FB_STRIDE / 4);
+		for (int x = 0; x < FB_W; x++) {
+			int q = (y < FB_H / 2) ? (x < FB_W / 2 ? GREEN : BLUE)
+					       : (x < FB_W / 2 ? WHITE : YELLOW);
+			line[x] = q;
+		}
+	}
+	delay_ms(400);
+	con_clear(RED);
 }
 
 void shim_main(uint64_t dtb)
 {
 	struct mmu_info mi;
 
+	splash_init(dtb);
+	stage = "dtb";
+	con_clear(RED);
+	con_str("SHIM", "ios-a52q bring-up probe");
+	dump_dtb(dtb);
+	con_skip();
+	splash_test();
+	dump_dtb(dtb);		/* splash_test overwrote the screen */
+	con_skip();
+
 	/* An xnu payload in the ramdisk means: boot it (MMU stays off). */
 	stage = "loader";
-	con_clear(RED);
-	con_str("SHIM", "sweet milestone 4: xnu loader");
-	con_skip();
 	const char *why = loader_boot(dtb);
 	con_str("LOADER", why);
 	con_skip();
@@ -387,27 +425,16 @@ void shim_main(uint64_t dtb)
 	stage = "ufs";
 	test_ufs();
 	con_skip();
-	/* Keep the probe results on screen (later tests clear it); reset after 3 min. */
-	con_str("UFS", "probe done, reset in ~3 min");
-	delay_ms(180000);
-	reset(20);
-
-	stage = "fill off";
-	uint64_t fill_off = ticks_fill(RED);
-	uint64_t mem_off = ticks_mem();
+	con_str("UFS", "probe done (read-only)");
+	delay_ms(1000);
 
 	stage = "mmu enable";
 	int rc = mmu_enable(&mi);
-
-	stage = "fill on";
-	uint64_t fill_on = rc ? 0 : ticks_fill(RED);
-	uint64_t mem_on = rc ? 0 : ticks_mem();
 	if (rc)
 		con_clear(RED);
 
-	con_str("SHIM", "sweet milestone 3");
-	con_skip();
-	con_hex2("DTB", "at=", dtb, "magic=", dtb ? __builtin_bswap32(rd32(dtb)) : 0);
+	con_str("SHIM", "MMU + interrupt probe");
+	con_hex2("DTB", "magic=", dtb ? __builtin_bswap32(rd32(dtb)) : 0, "rc=", rc);
 	con_hex2("IMAGE", "lo=", mi.img_lo, "hi=", mi.img_hi);
 	con_hex2("MMU", "rc=", rc, "l3=", mi.n_l3);
 	con_hex2("TTBR0", "pa=", mi.ttbr, "pa_hi=", mi.ttbr >> 32);
@@ -419,10 +446,6 @@ void shim_main(uint64_t dtb)
 	con_hex("PAR img", mmu_probe((uintptr_t)shim_main));
 	con_hex("PAR fb", mmu_probe(FB_PHYS + 0x1000));
 	con_hex("PAR gic", mmu_probe(GICD_BASE));
-	con_hex("PAR 12G", mmu_probe(0x300000000UL));
-	con_skip();
-	con_hex2("FILL us", "off=", to_us(fill_off), "on=", to_us(fill_on));
-	con_hex2("MEM us", "off=", to_us(mem_off), "on=", to_us(mem_on));
 	con_skip();
 
 	stage = "psci";
