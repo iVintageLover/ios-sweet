@@ -397,7 +397,7 @@ static void splash_test(void)
 			line[x] = q;
 		}
 	}
-	delay_ms(400);
+	delay_ms(1500);
 	con_clear(RED);
 }
 
@@ -408,11 +408,13 @@ void shim_main(uint64_t dtb)
 	splash_init(dtb);
 	stage = "dtb";
 	con_clear(RED);
-	con_str("SHIM", "ios-a52q bring-up probe");
+	con_str("SHIM", "ios-a52q probe: DTB");
 	dump_dtb(dtb);
-	con_skip();
+	con_str("HOLD", "10s to photograph, then quadrants");
+	delay_ms(10000);
 	splash_test();
-	dump_dtb(dtb);		/* splash_test overwrote the screen */
+	con_clear(RED);
+	con_str("SHIM", "post-splash diagnostics");
 	con_skip();
 
 	/* An xnu payload in the ramdisk means: boot it (MMU stays off). */
