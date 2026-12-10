@@ -33,18 +33,27 @@ def pack(stock, kernel, payload=None, cmdline=None, label='shim', dtb=None):
         die(f"stock boot.img is header v{h['header_version']}, expected v2")
     stock_kernel = h['blobs']['kernel']
     gz, rest = bootimg.gzip_split(stock_kernel)
+    # Two layouts exist: Image.gz-dtb (DTB appended to the kernel blob, the
+    # sm7125 BoardConfig) and a separate header v2 dtb blob.
+    stock_dtb = h['blobs']['dtb'] or None
     if dtb is None:
-        if gz is None:
-            die('stock kernel is not gzip; pass --dtb with the board DTB')
-        dtb_off = rest.find(b'\xd0\x0d\xfe\xed')
-        if dtb_off < 0:
-            die('no FDT (d00dfeed) after the stock gzip stream; pass --dtb')
-        dtb = rest[dtb_off:]
+        if stock_dtb is not None:
+            dtb = stock_dtb
+        else:
+            if gz is None:
+                die('stock kernel is not gzip; pass --dtb with the board DTB')
+            dtb_off = rest.find(b'\xd0\x0d\xfe\xed')
+            if dtb_off < 0:
+                die('no FDT (d00dfeed) after the stock gzip stream; pass --dtb')
+            dtb = rest[dtb_off:]
+    separate = stock_dtb is not None
+    layout = ('header dtb' if separate else 'Image.gz-dtb')
     if dtb[:4] != b'\xd0\x0d\xfe\xed':
         die('--dtb is not a flattened device tree')
     print(f"stock: hdr v{h['header_version']} page {h['page_size']} "
-          f"kernel {len(stock_kernel)} (gz {len(gz) if gz else 0}, dtb {len(dtb)})")
-    new_kernel = bootimg.gzip_bytes(kernel) + dtb
+          f"kernel {len(stock_kernel)} (gz {len(gz) if gz else 0}, "
+          f"dtb {len(dtb)}, {layout})")
+    new_kernel = bootimg.gzip_bytes(kernel) + (b'' if separate else dtb)
     ramdisk = payload if payload is not None else bootimg.empty_ramdisk()
     cmd = h['cmdline'] if cmdline is None else cmdline.encode()
     tail = b'' if h['avb_footer'] else h['tail']
@@ -55,9 +64,10 @@ def pack(stock, kernel, payload=None, cmdline=None, label='shim', dtb=None):
               f'{h["tail"][:32].strip()!r}')
     out = bootimg.build(
         tail=tail, kernel=new_kernel, ramdisk=ramdisk,
+        second=h['blobs']['second'], recovery_dtbo=h['blobs']['recovery_dtbo'],
         kernel_addr=h['kernel_addr'], ramdisk_addr=h['ramdisk_addr'],
         second_addr=h['second_addr'], tags_addr=h['tags_addr'],
-        dtb_addr=h['dtb_addr'], page_size=h['page_size'],
+        dtb=dtb if separate else b'', dtb_addr=h['dtb_addr'], page_size=h['page_size'],
         header_version=h['header_version'], os_version=h['os_version'],
         name=h['name'], cmdline=cmd, extra_cmdline=h['extra_cmdline'])
     check = bootimg.parse(out)
@@ -86,6 +96,14 @@ def selftest():
     # same kernel blob with an explicit --dtb must give the same kernel
     out2, _ = pack(stock, shim, payload=b'SWEETXNU payload', dtb=dtb)
     assert bootimg.parse(out2)['blobs']['kernel'] == h['blobs']['kernel']
+    # header-v2 separate dtb blob: kernel stays gz only, dtb goes in its field
+    stock3 = bootimg.build(kernel=kernel, ramdisk=b'stock', dtb=dtb,
+                           header_version=2, dtb_addr=0x1f00000)
+    out3, _ = pack(stock3, shim, payload=b'SWEETXNU payload')
+    h3 = bootimg.parse(out3)
+    assert h3['blobs']['dtb'] == dtb, 'separate dtb lost'
+    assert h3['blobs']['kernel'][:2] == b'\x1f\x8b'
+    assert h3['dtb_addr'] == 0x1f00000
     print('selftest: ok')
 
 
