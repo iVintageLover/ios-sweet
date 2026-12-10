@@ -97,6 +97,68 @@ Compiled the Samsung sm7125 vendor DTs from
   `SPLASH 0x9c000000 size 0x1700000`, no `MEM` nodes), and the packer
   reproduces the stock image byte-for-byte in size with the DTB preserved.
 
+## The real stock image, as shipped (SM-A525F / A525FXXU6DWE3)
+
+Extracted from the phone's own `AP_A525FXXU6DWE3_...tar.md5`
+(`boot.img.lz4`, `dtbo.img.lz4`, `vbmeta.img.lz4`, `recovery.img.lz4`;
+kept in `backup/stock/`, git-ignored):
+
+| Field | Value |
+| --- | --- |
+| file size | `0x6000000` (96 MiB = the whole `BOOT` partition, zero padded) |
+| header | v2, page size 4096 |
+| kernel blob | 19 443 956 bytes, **pure gzip, no appended DTB** |
+| ramdisk | 810 998 bytes (gzip cpio) |
+| DTB | separate header-v2 blob, 442 884 bytes, `dtb_addr 0x1f00000` |
+| load addrs | kernel `0x8000`, ramdisk `0x2000000`, tags `0x1e00000` |
+| cmdline | `console=null androidboot.hardware=qcom … video=vfb:640x400,bpp=32,` `memsize=3072000 …` |
+| trailing block | `SEANDROIDENFORCE` + `SignerVer02` + build number + `SM-A525F_CIS_SER_QKEY0` + a signature, then **an embedded AVB footer and vbmeta struct for `boot`**, then zeros |
+
+Three consequences for the repack (all implemented in `tools/a52q-pack.py`):
+
+1. **The DTB is a header field, not appended to the kernel.** Both layouts are
+   supported, detected from the stock image; for this phone the header blob is
+   copied byte-for-byte and `dtb_addr`/`dtb_size` are preserved.
+2. **The signer block cannot survive.** It authenticates the original kernel
+   with Samsung's key, and it also contains an AVB footer + vbmeta describing
+   the original image. A half-copied structure is worse than none, so the
+   packer drops it and zero-pads to the stock file size. That also removes any
+   stale AVB footer from the end of the partition, which is where libavb
+   looks (`partition_size - 64`) — otherwise the bootloader would hash a mix
+   of our kernel and the old image.
+3. **The output is the same 96 MiB as stock**, so a `BOOT` write leaves no
+   remnant of the old kernel anywhere in the partition.
+
+The DTB itself has `totalsize = 442 711` inside a 442 884-byte blob (Samsung
+pads it); the shim's reader ignores `totalsize` and walks the structure, and
+`fdt-test` only warns about the difference.
+
+`vbmeta.img` (9 408 bytes) has `flags = 0` (verification **on**) and
+Samsung-format descriptors for `recovery`, `dtbo` and `boot` (`avbtool 1.2.0`,
+a vendor fork — the descriptor layout is not upstream AVB). So
+*if the bootloader still enforces it*, a repacked `boot` will be refused and
+`out/a52q-vbmeta-disabled.img` (upstream avbtool, unsigned, `--flags 2` =
+verification disabled, padded to the stock 9 408 bytes) is the fallback. On an
+already-unlocked device the usual result is that `BOOT` alone is accepted.
+
+## Dry run of the probe (no phone needed)
+
+`fdt-test --dump` runs the shim's exact parser. Against the stock DTB with
+ABL-style `/memory` + `/chosen` nodes added:
+
+```
+$ ./out/fdt-test /tmp/live.dtb --dump
+ok   total size               0x6c1db
+DTB at=… size=442843 (file 442843)
+SPLASH    0x9c000000 size 0x1700000
+MEM[0]    0x100000000 size 0xfcc00000
+MEM[1]    0x40000000 size 0x1e000000
+```
+
+Both ABL shapes are handled: one `/memory` node whose `reg` holds every bank,
+or one `/memory@<base>` per bank (the old code silently printed only the
+second shape's nodes).
+
 ## Samsung boot flow (no `fastboot boot`)
 
 Samsung ABL has no fastboot. A custom kernel must be written to the `BOOT`
@@ -118,8 +180,21 @@ go-ahead).
 
 Tools:
 
-- **Heimdall 2.1.0** (Linux/macOS; older 1.4.2/2.0.2 builds fail on this
-  device). `heimdall print-pit --no-reboot` → the partition is `BOOT`.
+- **Heimdall 2.x** — upstream `Benjamin-Dobell/Heimdall` master is still 1.4.2
+  (2017) and too old for this PIT; the maintained fork is
+  `https://git.sr.ht/~grimler/Heimdall` (2.2.2), packaged by Alpine/Fedora/
+  MacPorts/Nix. On this Mac it was built from source with Homebrew cmake +
+  libusb 1.0.30:
+
+  ```sh
+  cmake -DDISABLE_FRONTEND=ON -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DCMAKE_EXE_LINKER_FLAGS="-framework CoreFoundation -framework IOKit \
+        -framework Security" .. && make -j4
+  ```
+
+  `tools/a52q-flash.sh` finds it in `~/.local/bin` on its own.
+  `heimdall print-pit --no-reboot` → the partition is `BOOT`.
 - **Odin** on Windows, or **Odin4** on Linux, AP slot, with auto-reboot off.
 - LineageOS installs `vbmeta.img` first on this device; if the phone still
   verifies, flash the LineageOS `vbmeta.img` (test key, `--flags 3`) once.
@@ -138,36 +213,58 @@ IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh
 Linux/CI: `IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh` with
 `gcc-aarch64-linux-gnu`.
 
-Pack it around the phone's **own** stock boot image:
+Pack it around the phone's **own** stock boot image — or just use the helper:
 
 ```sh
-python3 tools/a52q-pack.py \
-    --stock backup/boot.img \
-    --kernel shim/out/Image \
-    --out out/boot.img \
-    --tar out/AP_a52q_probe.tar
+./tools/a52q-flash.sh pack     # -> out/a52q-probe-boot.img, out/AP_a52q_probe.tar
+./tools/a52q-flash.sh verify   # dtb identical, sizes, gzip == shim/out/Image
 ```
 
-Inspect the result (optional): `python3 tools/bootimg.py out/boot.img`.
+`verify` on this firmware:
 
-Flash:
+```
+stock : 100663296 bytes, hdr v2, page 4096, dtb 442884, avb True
+probe : 100663296 bytes, hdr v2, page 4096, dtb 442884, avb False
+dtb/header/size/kernel checks passed
+```
+
+Flash (write only `BOOT`):
 
 ```sh
-heimdall print-pit --no-reboot          # confirm "Partition Name: BOOT"
-heimdall flash --BOOT out/boot.img      # or Odin AP = AP_a52q_probe.tar
+./tools/a52q-flash.sh info     # heimdall print-pit: confirm "BOOT" exists
+./tools/a52q-flash.sh probe    # detect, confirm, flash --BOOT, no reboot
+# Odin instead: AP = out/AP_a52q_probe.tar (F.Reset Time only, no repartition)
 ```
 
-Restore Android at any time with `heimdall flash --BOOT backup/boot.img`.
+If ABL refuses the unsigned kernel (verification failed / no boot):
+
+```sh
+./tools/a52q-flash.sh vbmeta   # out/a52q-vbmeta-disabled.img, flags 2
+```
+
+Restore Android at any time:
+
+```sh
+./tools/a52q-flash.sh restore  # stock backup/stock/boot.img (+ stock vbmeta)
+```
+
+Nothing in that flow writes a bootloader partition, `dtbo`, `persist`, `modem`,
+`userdata` or the partition table, so download mode always survives and the
+worst realistic outcome is "restore the stock boot.img".
 
 ## What the first probe boot answers
 
 Photograph the screen; the shim prints, in order:
 
+0. `ENTRY el=…` — the exception level ABL handed over at. The shim drops
+   EL2 to EL1 itself (Linux `el2_setup` style) and prints what it entered at;
+   `el=1` vs `el=2` says whether a vendor hypervisor is sitting at EL2.
 1. `DTB at=… size=…` — ABL passed a live device tree.
 2. `SPLASH` / `SPLSZ` — the continuous-splash reserve it found (expect
    `0x9C000000` / `0x1700000`).
 3. `MEM` / `MEMSZ` pairs — the real RAM banks (this fixes the ADT's
-   `dram-base`/`dram-size` for the 4/6/8 GB variant).
+   `dram-base`/`dram-size` for the 4/6/8 GB variant), or
+   `MEM absent (ABL injected none)` if the tree really has no memory nodes.
 4. Four colored quadrants — **visibility test**. If they show, ABL's
    video-mode PBA panel is still scanning out and the framebuffer console
    works. If not, the panel is in command mode: the port needs a DSI refresh

@@ -8,3 +8,11 @@ shim/out/
 xnu/out/
 xnu/out-*/
 __pycache__/
+
+# stock Samsung firmware downloads (multi-GB, never commit)
+SAMFW/
+*.tar.md5
+
+# build products (probe image, Odin tar, host test binary)
+out/
+.DS_Store

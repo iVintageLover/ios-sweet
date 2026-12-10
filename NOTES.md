@@ -14,7 +14,16 @@ Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
   (`fork` remote; origin stays dipa-studio/ios-sweet, read-only for us).
   Commits: b41f19c board profile/packer/shim, d40855f shim screen order,
   b41fe42 trailer/--dtb/FDT host test, 41bfcd3 live-fb MMU map + docs,
-  95638bb both boot-image DTB layouts. Latest green shim CI: run 48537759768.
+  95638bb both boot-image DTB layouts, then the real-firmware batch (EL2 drop,
+  memory-range fix, trailer policy, flash helper).
+- Shim entry: `start.S` now records `CurrentEL` and drops EL2 -> EL1
+  (Linux `el2_setup` style: HCR_EL2.RW, CNTHCTL_EL2, SCTLR_EL1) before any
+  EL1 sysreg access, and reports `ENTRY el=…` on screen. Unknown whether
+  Samsung ABL enters EL1 (sweet) or EL2.
+- `fdt_memory_ranges()` replaces the old per-node `memory@` scan: handles one
+  `/memory` node holding several ranges *and* `/memory@<base>` per bank. The
+  old code silently skipped a plain `/memory` node whenever `memory@` existed
+  (found with the real DTB, see `docs/PORT-A52Q.md` dry run).
 - Built locally on macOS with `aarch64-elf-gcc` + `dtc`:
   `CC=aarch64-elf-gcc OBJCOPY=aarch64-elf-objcopy READELF=aarch64-elf-readelf
   NM=aarch64-elf-nm IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh`
@@ -23,12 +32,44 @@ Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
   synthetic tree and the real vendor DTB, `mkadt.py --board a52q` and
   `--board sweet`. Shim CI (`.github/workflows/a52q-shim.yml`) is **green** on
   the fork (ubuntu-24.04 + gcc-aarch64-linux-gnu).
-- Local test of the packer with the *real* vendor DTB (no phone needed):
-  `python3 tools/make-test-fdt.py` for the synthetic tree, or compile
-  `atoll-ab-idp.dts` from a sparse LineageOS sm7125 checkout with
-  `aarch64-elf-gcc -E ... | dtc`, then
-  `tools/a52q-pack.py --stock <stock.img> --kernel shim/out/Image --out ...`
-  and check the DTB bytes survive.
+- **The phone's own firmware is in `SAMFW/`** (git-ignored; 7.4 GB):
+  `AP_A525FXXU6DWE3_A525FXXU6DWE3_MQB66013423_REV00_user_low_ship_MULTI_CERT_`
+  `meta_OS13.tar.md5` + BL/CP/CSC/HOME_CSC. Android 13 / One UI 5.1,
+  build A525FXXU6DWE3, multi-CSC A525FOXM6DWE3 (CAU/OJM). `boot.img`,
+  `dtbo.img`, `vbmeta.img`, `vbmeta_system.img`, `recovery.img`, `misc.bin`
+  are extracted (LZ4-decoded) into `backup/stock/`. **This is the restore set.**
+- Stock boot.img as shipped (verified with tools/bootimg.py): 96 MiB
+  (`0x6000000`, whole partition, zero padded), hdr v2 / 4096, kernel blob
+  19443956 bytes **pure gzip, no appended DTB**, ramdisk 810998, **DTB in the
+  header-v2 dtb field** (442884 bytes, `dtb_addr 0x1f00000`; internal
+  totalsize is 442711 = Samsung padding), load addrs kernel 0x8000 / ramdisk
+  0x2000000 / tags 0x1e00000, cmdline `console=null ... video=vfb:640x400...`.
+  Tail = `SEANDROIDENFORCE`+`SignerVer02`+build no+`SM-A525F_CIS_SER_QKEY0`+
+  signature, then an **embedded AVB footer + vbmeta for `boot`**, then zeros.
+- Packer policy (tools/a52q-pack.py): keep the header-v2 DTB blob
+  byte-for-byte, replace only the gzipped kernel (+ optional payload ramdisk),
+  **drop** the Samsung signer block/embedded AVB (cannot re-sign) and
+  zero-pad to the stock 96 MiB so no stale footer or old kernel remains where
+  libavb looks (`partition_size - 64`). Result for the probe:
+  `out/a52q-probe-boot.img` (100663296 bytes, sha256 ef674f19…), DTB identical,
+  kernel gunzips to exactly `shim/out/Image`, plus `out/AP_a52q_probe.tar`
+  for Odin.
+- Stock `vbmeta.img` (9408) has `flags = 0` = verification ON and
+  Samsung-format (`avbtool 1.2.0` fork) descriptors for recovery/dtbo/boot.
+  Fallback if ABL refuses the unsigned boot: `out/a52q-vbmeta-disabled.img`
+  (upstream avbtool 1.3.0, unsigned, `--flags 2`, padded to 9408).
+- Helper: `tools/a52q-flash.sh {verify,pack,info,probe,vbmeta,restore}`; every
+  write names the partition and needs an explicit confirm (or `CONFIRM=yes`).
+  Only BOOT is written normally; VBMETA only on request; `restore` puts the
+  stock boot back (and stock vbmeta with `RESTORE_VBMETA=yes`).
+- Heimdall: 1.4.2 (the GitHub master) is too old for this PIT; the maintained
+  fork is `https://git.sr.ht/~grimler/Heimdall` (2.2.2). Built locally on this
+  Mac (cmake from brew + libusb 1.0.30) with
+  `cmake -DDISABLE_FRONTEND=ON -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  -DCMAKE_EXE_LINKER_FLAGS="-framework CoreFoundation -framework IOKit
+  -framework Security"` (the linker flags are required, the static libusb
+  pulls CoreFoundation/IOKit symbols).
 - Vendor DTB facts (verified by compiling LineageOS sm7125 dts and parsing it
   with the shim reader): boot.img carries the generic base
   `atoll-ab-idp.dtb` (442711 bytes); the a52q trees are dtbo overlays
@@ -41,10 +82,10 @@ Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
   "configuration 'macos-14-arm64-us-default' is not supported". Options:
   self-hosted Xcode 15.4 + KDK 13.5, patch xnu for the newer iig output, or
   move to a newer XNU. Details in `docs/PORT-A52Q.md`.
-- **Not booted on hardware.** No adb/fastboot/heimdall on this Mac and no
-  device attached. Samsung ABL has no `fastboot boot`: flash the packed
-  `boot.img` to `BOOT` with Heimdall 2.1.0 / Odin (AP), restore the stock
-  `boot.img` to go back. Back up boot/dtbo/vbmeta/persist first.
+- **Not booted on hardware yet.** Everything needed is now in the tree; the
+  only missing input is the phone in download mode (bootloader was unlocked
+  before, Knox already tripped, currently relocked and stock). Next: unlock,
+  `./tools/a52q-flash.sh probe`, photograph the DTB screen and the quadrants.
 - Blocking unknowns, in order: (1) does ABL keep the PBA **video-mode** DSI
   running so writes to `0x9C000000` are visible (quadrant test)? (2) the real
   RAM split per variant (probe prints `MEM` nodes); (3) UFS left enabled by
@@ -54,10 +95,10 @@ Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
   video mode); touch Zinitix **ZT7650 @0x20** on the same SE7 `0xa84000`
   (sweet: Goodix GT9896 @0x5d), IRQ tlmm GPIO9, AVDD PM6150L **LDO7**;
   volume-up on PM6150L GPIO8; UFS/GIC/timer/splash addresses identical.
-- Next concrete action: get the phone's stock `boot.img` + `dtbo.img` +
-  variant, pack the probe, flash `BOOT`, photograph the probe screen. Then
-  set the ADT dram values from the printed `MEM` nodes and boot the sweet
-  kernel with `cpus=6` first.
+- Next concrete action: unlock the phone (wipes data), download mode,
+  `./tools/a52q-flash.sh probe`, photograph the two screens. Then set the ADT
+  dram values from the printed `MEM` nodes and boot the sweet kernel with
+  `cpus=6` first. If ABL refuses the image, `./tools/a52q-flash.sh vbmeta`.
 
 
 ## Agent handoff / active work (2026-10-15, latest)

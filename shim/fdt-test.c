@@ -72,12 +72,13 @@ int main(int argc, char **argv)
 			       (unsigned long long)base, (unsigned long long)size);
 		else
 			printf("SPLASH    absent\n");
-		for (int i = 0; i < 4; i++) {
-			if (!fdt_node_reg(fdt, "memory@", i, &base, &size))
-				break;
+		uint64_t mb[6], ms[6];
+		int nm = fdt_memory_ranges(fdt, mb, ms, 6);
+		for (int i = 0; i < nm; i++)
 			printf("MEM[%d]    %#llx size %#llx\n", i,
-			       (unsigned long long)base, (unsigned long long)size);
-		}
+			       (unsigned long long)mb[i], (unsigned long long)ms[i]);
+		if (!nm)
+			printf("MEM       absent\n");
 		return 0;
 	}
 
@@ -104,6 +105,17 @@ int main(int argc, char **argv)
 		failures++;
 	} else {
 		printf("ok   memory[2] absent\n");
+	}
+
+	/* Both ABL shapes must produce the same two ranges. */
+	uint64_t mb[6], ms[6];
+	int nm = fdt_memory_ranges(fdt, mb, ms, 6);
+	check_u64("memory ranges", (uint64_t)nm, 2);
+	if (nm == 2) {
+		check_u64("range0 base", mb[0], 0x80000000);
+		check_u64("range0 size", ms[0], 0x80000000);
+		check_u64("range1 base", mb[1], 0x100000000);
+		check_u64("range1 size", ms[1], 0xfcc00000);
 	}
 
 	printf(failures ? "%d FAILURE(S)\n" : "all FDT checks passed\n", failures);

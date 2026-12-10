@@ -22,5 +22,13 @@ int fdt_node_prop(uintptr_t fdt, const char *prefix, const char *prop,
 int fdt_node_reg(uintptr_t fdt, const char *prefix, int index,
 		 uint64_t *base, uint64_t *size);
 
+/*
+ * Every range of every root-level /memory or /memory@... node, in tree
+ * order. ABL fills one of two shapes depending on the LK version: a single
+ * /memory node whose `reg` holds all banks, or one /memory@<base> per bank.
+ * Returns the number of ranges written (at most `max`).
+ */
+int fdt_memory_ranges(uintptr_t fdt, uint64_t *base, uint64_t *size, int max);
+
 /* Total FDT blob size from the header, 0 if the magic is wrong. */
 uint32_t fdt_totalsize(uintptr_t fdt);

@@ -27,7 +27,7 @@ def die(msg):
     raise SystemExit(f'a52q-pack: {msg}')
 
 
-def pack(stock, kernel, payload=None, cmdline=None, label='shim', dtb=None):
+def pack(stock, kernel, payload=None, cmdline=None, label='shim', dtb=None, pad=True):
     h = bootimg.parse(stock)
     if h['header_version'] < 2:
         die(f"stock boot.img is header v{h['header_version']}, expected v2")
@@ -56,12 +56,21 @@ def pack(stock, kernel, payload=None, cmdline=None, label='shim', dtb=None):
     new_kernel = bootimg.gzip_bytes(kernel) + (b'' if separate else dtb)
     ramdisk = payload if payload is not None else bootimg.empty_ramdisk()
     cmd = h['cmdline'] if cmdline is None else cmdline.encode()
-    tail = b'' if h['avb_footer'] else h['tail']
+    tail = h['tail']
     if h['avb_footer']:
-        print('note: stock image has an AVB footer; dropping it (repack cannot re-sign)')
-    elif h['tail']:
-        print(f'note: keeping {len(h["tail"])} trailing bytes: '
-              f'{h["tail"][:32].strip()!r}')
+        # Samsung stock images end with a signer block that authenticates the
+        # original kernel and an embedded AVB footer + vbmeta struct, all
+        # followed by zero padding to the partition size. None of it can be
+        # regenerated for a different kernel, and a half-parsed copy is worse
+        # than none: drop it and zero-pad, which is what a custom ROM image
+        # for this device looks like.
+        print(f'note: dropping the stock signer trailer + AVB footer '
+              f'({len(tail)} bytes, first {tail[:32].strip()!r}) and '
+              f'zero-padding to the stock image size')
+        tail = b''
+    elif tail:
+        print(f'note: keeping {len(tail)} trailing bytes: '
+              f'{tail[:32].strip()!r}')
     out = bootimg.build(
         tail=tail, kernel=new_kernel, ramdisk=ramdisk,
         second=h['blobs']['second'], recovery_dtbo=h['blobs']['recovery_dtbo'],
@@ -70,6 +79,11 @@ def pack(stock, kernel, payload=None, cmdline=None, label='shim', dtb=None):
         dtb=dtb if separate else b'', dtb_addr=h['dtb_addr'], page_size=h['page_size'],
         header_version=h['header_version'], os_version=h['os_version'],
         name=h['name'], cmdline=cmd, extra_cmdline=h['extra_cmdline'])
+    if pad and len(out) < len(stock):
+        # Samsung boot images fill the partition. Keeping the stock length
+        # leaves no room for a stale AVB footer or an old kernel at the end,
+        # which is what libavb looks at (offset = partition_size - 64).
+        out = out + b'\0' * (len(stock) - len(out))
     check = bootimg.parse(out)
     assert len(check['blobs']['kernel']) == len(new_kernel)
     assert check['blobs']['ramdisk'] == ramdisk
@@ -104,6 +118,17 @@ def selftest():
     assert h3['blobs']['dtb'] == dtb, 'separate dtb lost'
     assert h3['blobs']['kernel'][:2] == b'\x1f\x8b'
     assert h3['dtb_addr'] == 0x1f00000
+    # Samsung production layout: whole-partition padding, marker, AVB footer.
+    stock4 = bootimg.build(kernel=kernel, ramdisk=b'stock', dtb=dtb,
+                           header_version=2, tail=b'SEANDROIDENFORCESignerVer02')
+    stock4 = stock4 + b'\0' * (65536 - len(stock4) - 64) + b'AVBf' + b'\1' * 60
+    h4 = bootimg.parse(stock4)
+    assert h4['avb_footer']
+    out4, _ = pack(stock4, shim, payload=b'SWEETXNU payload')
+    assert len(out4) == len(stock4), (len(out4), len(stock4))
+    assert not bootimg.parse(out4)['avb_footer'], 'stale AVB footer kept'
+    assert not any(bootimg.parse(out4)['tail']), 'stale signer trailer kept'
+    assert out4[-64:] == b'\0' * 64, 'not zero-padded'
     print('selftest: ok')
 
 
@@ -118,6 +143,8 @@ if __name__ == '__main__':
     ap.add_argument('--label', default='shim', help='name in the summary/tar')
     ap.add_argument('--out', default='out/boot.img')
     ap.add_argument('--tar', help='also write an Odin AP tar (e.g. out/AP_a52q_shim.tar)')
+    ap.add_argument('--no-pad', action='store_true',
+                    help='do not zero-pad the output to the stock image size')
     ap.add_argument('--selftest', action='store_true')
     a = ap.parse_args()
     if a.selftest:
@@ -128,7 +155,7 @@ if __name__ == '__main__':
     payload = open(a.payload, 'rb').read() if a.payload else None
     dtb = open(a.dtb, 'rb').read() if a.dtb else None
     image, members = pack(open(a.stock, 'rb').read(), open(a.kernel, 'rb').read(),
-                          payload, a.cmdline, a.label, dtb)
+                          payload, a.cmdline, a.label, dtb, not a.no_pad)
     os.makedirs(os.path.dirname(a.out) or '.', exist_ok=True)
     open(a.out, 'wb').write(image)
     print(f'wrote {a.out}')

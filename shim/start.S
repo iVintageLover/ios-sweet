@@ -21,6 +21,31 @@ _head:
 _start:
 	msr	daifset, #0xf
 	mov	x19, x0			/* DTB pointer from ABL */
+	mrs	x20, CurrentEL		/* 4 = EL1, 8 = EL2 ... */
+	/*
+	 * Qcom ABLs differ in the exception level they enter at. On sweet it
+	 * is EL1, but a Samsung ABL without a hypervisor may hand over at EL2,
+	 * where every EL1 system register access in this shim traps into a
+	 * vector that we do not own yet (nothing on screen). Do what Linux's
+	 * el2_setup does: program the minimum and drop to EL1.
+	 */
+	cmp	x20, #(2 << 2)
+	b.ne	1f
+	mov	x1, #(1 << 31)		/* HCR_EL2.RW: EL1 is AArch64 */
+	msr	hcr_el2, x1
+	msr	cntvoff_el2, xzr
+	mov	x1, #3			/* CNTHCTL_EL2: EL1PCTEN|EL1PCEN */
+	msr	cnthctl_el2, x1
+	mov	x1, #0x1800		/* SCTLR_EL1 RES1, MMU/D/I off */
+	movk	x1, #0x30c0, lsl #16
+	msr	sctlr_el1, x1
+	isb
+	adr	x1, 1f
+	msr	elr_el2, x1
+	mov	x1, #0x3c5		/* EL1h, DAIF masked */
+	msr	spsr_el2, x1
+	eret
+1:
 	msr	spsel, #1
 	adr	x1, _stack_top
 	mov	sp, x1
@@ -35,6 +60,8 @@ _start:
 	str	xzr, [x1], #8
 	b	1b
 2:	mov	x0, x19
+	adr	x1, g_entry_el		/* report the EL ABL handed over at */
+	str	x20, [x1]
 	bl	shim_main
 3:	wfe
 	b	3b

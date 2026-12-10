@@ -60,6 +60,7 @@ static inline void wr8(uintptr_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 extern char secondary_entry[];
 
 static const char *stage;	/* set at runtime: no absolute pointers in data */
+uint64_t g_entry_el;		/* CurrentEL at entry, written by start.S */
 static volatile uint64_t sec_mpidr[NR_CPUS];
 static volatile uint64_t sec_probe[4];	/* CPU1 redistributor write test */
 static volatile uint32_t irq_count, irq_other, irq_last;
@@ -372,6 +373,8 @@ static void dump_dtb(uintptr_t dtb)
 	uint64_t base, size;
 	uint32_t total = fdt_totalsize(dtb);
 
+	con_hex2("ENTRY", "el=", g_entry_el >> 2,
+		 "dtb_hi=", (uint32_t)((uint64_t)dtb >> 32));
 	con_hex2("DTB", "at=", (uint32_t)dtb, "size=", total);
 	if (fdt_node_reg(dtb, "cont_splash", 0, &base, &size)) {
 		con_hex("SPLASH", base);
@@ -379,15 +382,15 @@ static void dump_dtb(uintptr_t dtb)
 	} else {
 		con_str("SPLASH", "absent, using 0x9C000000");
 	}
-	for (int i = 0; i < 4; i++) {
-		if (!fdt_node_reg(dtb, "memory@", i, &base, &size)) {
-			/* Some ABLs emit a bare "memory" node. */
-			if (i || !fdt_node_reg(dtb, "memory", 0, &base, &size))
-				break;
-		}
-		con_hex("MEM", base);
-		con_hex("MEMSZ", size);
+	uint64_t mem_base[6], mem_size[6];
+	int nmem = fdt_memory_ranges(dtb, mem_base, mem_size, 6);
+
+	for (int i = 0; i < nmem; i++) {
+		con_hex("MEM", mem_base[i]);
+		con_hex("MEMSZ", mem_size[i]);
 	}
+	if (!nmem)
+		con_str("MEM", "absent (ABL injected none)");
 }
 
 /* Is the ABL display pipeline still scanning out our writes? Four quadrants. */
