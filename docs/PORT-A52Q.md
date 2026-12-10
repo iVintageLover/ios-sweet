@@ -278,6 +278,20 @@ Photograph the screen; the shim prints, in order:
 The shim reboots 40 s after the last line (PSCI `SYSTEM_RESET`), returning to
 Android.
 
+### Reading the outcome of the first flash
+
+| What happens | Meaning | What to do |
+| --- | --- | --- |
+| DTB screen, then quadrants, then diagnostics | ABL accepted and ran the shim; display scans out | photograph both screens, note `MEM`/`MEMSZ` |
+| Samsung logo, then the phone **reboots into Android by itself ~50-60 s after the flash** with no input | the shim ran and its PSCI reset worked — the panel is simply not scanning out the framebuffer (command mode) | record the timing as proof, then port the DSI refresh path; the rest of the probe output is lost for now |
+| `SECURE CHECK FAIL : boot` / red hash-mismatch screen | AMB/AVB refused the unsigned kernel | `./tools/a52q-flash.sh vbmeta`, then flash `BOOT` again |
+| `KG STATE: Prenormal` / "Custom binary blocked by KG" in download mode | Samsung's KG/RMM lock after unlocking | boot stock Android once with wifi/data, confirm `KG STATE: Checking` → `Normal` in download mode, retry |
+| Black screen, phone seems dead but Vol Down + Power reboots it | shim faulted before painting (e.g. bad EL or MMIO) | force reboot, `./tools/a52q-flash.sh restore` |
+| Android boots normally, nothing changed | the `BOOT` write did not land (Heimdall error, wrong mode) | re-check `heimdall detect`, reflash |
+
+Nothing in the failure cases is persistent: `BOOT` is one partition and download
+mode lives in ABL.
+
 ## Milestone 2: the XNU payload (after the probe)
 
 Build the kernel with the existing workflow (machine config `SWEET`), then:
@@ -293,7 +307,7 @@ python3 tools/mkpayload.py xnu/out/kernel.development.sweet out/a52q.adt out/pay
              wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1
              wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30'
 
-python3 tools/a52q-pack.py --stock backup/boot.img --kernel shim/out/Image \
+python3 tools/a52q-pack.py --stock backup/stock/boot.img --kernel shim/out/Image \
     --payload out/payload.bin --out out/boot.img --tar out/AP_a52q_xnu.tar
 ```
 
