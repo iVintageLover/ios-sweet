@@ -77,7 +77,12 @@ Snapdragon 720G. Full hardware table, flashing procedure and milestone list:
   base DTB has **no /memory nodes and no /chosen initrd** (ABL injects them);
   it does have `cont_splash_region@9c000000` (0x1700000). So the RAM split
   genuinely cannot be hardcoded before the probe.
-- **Kernel build (milestone 2) is blocked**: `xnu.yml` needs `macos-14`
+- **Kernel experiment running**: `xnu.yml` now takes the runner as an input
+  (default `macos-15`) and a push auto-dispatched a `SWEET` DEVELOPMENT build
+  with `-k` to see how much Xcode 16's `iig`/clang actually break xnu-8796.
+  The answer decides: patch the newer iig output, self-host Xcode 15.4, or
+  move to a newer XNU. Original blocker below.
+- **Kernel build (milestone 2) was blocked**: `xnu.yml` needed `macos-14`
   (Xcode 15.x iig) and that runner image is retired; dispatch fails with
   "configuration 'macos-14-arm64-us-default' is not supported". Options:
   self-hosted Xcode 15.4 + KDK 13.5, patch xnu for the newer iig output, or
