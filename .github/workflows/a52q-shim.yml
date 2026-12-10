@@ -33,6 +33,12 @@ jobs:
           python3 tools/mkadt.py /tmp/a52q.adt --board a52q --highmem
           python3 tools/mkadt.py /tmp/sweet.adt --board sweet --highmem
 
+      - name: Host test the FDT reader
+        run: |
+          python3 tools/make-test-fdt.py /tmp/a52q-test.dtb
+          cc -O1 -Wall -Wextra -Ishim shim/fdt-test.c shim/fdt.c -o /tmp/fdt-test
+          /tmp/fdt-test /tmp/a52q-test.dtb
+
       - name: Build shim
         run: IMAGE_ONLY=1 BOARD=a52q ./shim/build.sh
 

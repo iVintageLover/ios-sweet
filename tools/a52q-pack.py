@@ -27,25 +27,34 @@ def die(msg):
     raise SystemExit(f'a52q-pack: {msg}')
 
 
-def pack(stock, kernel, payload=None, cmdline=None, label='shim'):
+def pack(stock, kernel, payload=None, cmdline=None, label='shim', dtb=None):
     h = bootimg.parse(stock)
     if h['header_version'] < 2:
         die(f"stock boot.img is header v{h['header_version']}, expected v2")
     stock_kernel = h['blobs']['kernel']
-    gz, tail = bootimg.gzip_split(stock_kernel)
-    if gz is None:
-        die('stock kernel is not gzip; pass --dtb or use a stock Image.gz-dtb')
-    dtb_off = tail.find(b'\xd0\x0d\xfe\xed')
-    if dtb_off < 0:
-        die('no FDT (d00dfeed) after the stock gzip stream; cannot keep the board DTB')
-    dtb = tail[dtb_off:]
+    gz, rest = bootimg.gzip_split(stock_kernel)
+    if dtb is None:
+        if gz is None:
+            die('stock kernel is not gzip; pass --dtb with the board DTB')
+        dtb_off = rest.find(b'\xd0\x0d\xfe\xed')
+        if dtb_off < 0:
+            die('no FDT (d00dfeed) after the stock gzip stream; pass --dtb')
+        dtb = rest[dtb_off:]
+    if dtb[:4] != b'\xd0\x0d\xfe\xed':
+        die('--dtb is not a flattened device tree')
     print(f"stock: hdr v{h['header_version']} page {h['page_size']} "
-          f"kernel {len(stock_kernel)} (gz {len(gz)}, dtb {len(dtb)} @ +{dtb_off})")
+          f"kernel {len(stock_kernel)} (gz {len(gz) if gz else 0}, dtb {len(dtb)})")
     new_kernel = bootimg.gzip_bytes(kernel) + dtb
     ramdisk = payload if payload is not None else bootimg.empty_ramdisk()
     cmd = h['cmdline'] if cmdline is None else cmdline.encode()
+    tail = b'' if h['avb_footer'] else h['tail']
+    if h['avb_footer']:
+        print('note: stock image has an AVB footer; dropping it (repack cannot re-sign)')
+    elif h['tail']:
+        print(f'note: keeping {len(h["tail"])} trailing bytes: '
+              f'{h["tail"][:32].strip()!r}')
     out = bootimg.build(
-        kernel=new_kernel, ramdisk=ramdisk,
+        tail=tail, kernel=new_kernel, ramdisk=ramdisk,
         kernel_addr=h['kernel_addr'], ramdisk_addr=h['ramdisk_addr'],
         second_addr=h['second_addr'], tags_addr=h['tags_addr'],
         dtb_addr=h['dtb_addr'], page_size=h['page_size'],
@@ -66,13 +75,17 @@ def selftest():
     kernel = bootimg.gzip_bytes(b'ARM\x64 fake kernel payload\n' * 100)
     dtb = b'\xd0\x0d\xfe\xed' + b'\x00' * 60
     stock = bootimg.build(kernel=kernel + dtb, ramdisk=b'stock ramdisk',
-                          header_version=2)
+                          header_version=2, tail=b'SEANDROIDENFORCE')
     shim = b'\x1f\x8b pretend shim image' * 3
     out, _ = pack(stock, shim, payload=b'SWEETXNU payload')
     h = bootimg.parse(out)
     gz, tail = bootimg.gzip_split(h['blobs']['kernel'])
     assert gz and tail.startswith(b'\xd0\x0d\xfe\xed'), 'dtb tail lost'
     assert h['blobs']['ramdisk'] == b'SWEETXNU payload'
+    assert h.get('tail') == b'SEANDROIDENFORCE', h.get('tail')
+    # same kernel blob with an explicit --dtb must give the same kernel
+    out2, _ = pack(stock, shim, payload=b'SWEETXNU payload', dtb=dtb)
+    assert bootimg.parse(out2)['blobs']['kernel'] == h['blobs']['kernel']
     print('selftest: ok')
 
 
@@ -82,6 +95,7 @@ if __name__ == '__main__':
     ap.add_argument('--stock', help='stock a52q boot.img (read-only template)')
     ap.add_argument('--kernel', default='shim/out/Image', help='shim Image (raw)')
     ap.add_argument('--payload', help='mkpayload.py output for the ramdisk')
+    ap.add_argument('--dtb', help='board DTB to embed instead of the stock one')
     ap.add_argument('--cmdline', help='override the header cmdline')
     ap.add_argument('--label', default='shim', help='name in the summary/tar')
     ap.add_argument('--out', default='out/boot.img')
@@ -94,8 +108,9 @@ if __name__ == '__main__':
     if not a.stock:
         ap.error('--stock is required (the phone\'s own boot.img)')
     payload = open(a.payload, 'rb').read() if a.payload else None
+    dtb = open(a.dtb, 'rb').read() if a.dtb else None
     image, members = pack(open(a.stock, 'rb').read(), open(a.kernel, 'rb').read(),
-                          payload, a.cmdline, a.label)
+                          payload, a.cmdline, a.label, dtb)
     os.makedirs(os.path.dirname(a.out) or '.', exist_ok=True)
     open(a.out, 'wb').write(image)
     print(f'wrote {a.out}')

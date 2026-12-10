@@ -47,13 +47,19 @@ def parse(data):
     hdr['blobs'] = blobs
     hdr['total_size'] = off
     hdr['file_size'] = len(data)
+    hdr['tail'] = data[off:]
+    # Samsung firmware appends the ASCII marker "SEANDROIDENFORCE" so the
+    # bootloader accepts a stock image; keep it. An AVB footer, if present,
+    # describes the original image and cannot survive a repack.
+    hdr['avb_footer'] = len(data) >= 64 and data[-64:-60] == b'AVBf'
     return hdr
 
 
 def build(kernel=b'', ramdisk=b'', second=b'', recovery_dtbo=b'', dtb=b'',
           kernel_addr=0x8000, ramdisk_addr=0x1000000, second_addr=0x0,
           tags_addr=0x100, dtb_addr=0x0, page_size=4096, header_version=2,
-          os_version=0, name=b'', cmdline=b'', id_=None, extra_cmdline=b''):
+          os_version=0, name=b'', cmdline=b'', id_=None, extra_cmdline=b'',
+          tail=b''):
     if header_version not in (0, 1, 2):
         raise ValueError('header_version must be 0, 1 or 2')
     hdr_size = {0: V0_SIZE, 1: V1_SIZE, 2: V2_SIZE}[header_version]
@@ -89,6 +95,8 @@ def build(kernel=b'', ramdisk=b'', second=b'', recovery_dtbo=b'', dtb=b'',
         if blob:
             out += blob
             out += b'\0' * (-len(out) % page_size)
+    # Stock trailers such as Samsung's "SEANDROIDENFORCE" go after the blobs.
+    out += tail
     return bytes(out)
 
 
