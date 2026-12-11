@@ -275,15 +275,21 @@ Photograph the screen; the shim prints, in order:
 7. `MMU`, `PSCI`, `GIC`, `VTIMER`, `SGI1` — 16K granule, `smc` PSCI and
    Group-1 interrupts, i.e. everything the sweet kernel patches rely on.
 
-The shim reboots 40 s after the last line (PSCI `SYSTEM_RESET`), returning to
-Android.
+The shim resets 40 s after the last line with PSCI `SYSTEM_RESET`. Note what
+that actually means: there is no A/B slot pair on this phone, so ABL boots
+`BOOT` again — the same probe. **Expect a ~50 s probe loop, not a return to
+Android.** To get Android back, write the stock image:
+
+```sh
+./tools/a52q-flash.sh restore      # then reboot: Android, unchanged data
+```
 
 ### Reading the outcome of the first flash
 
 | What happens | Meaning | What to do |
 | --- | --- | --- |
 | DTB screen, then quadrants, then diagnostics | ABL accepted and ran the shim; display scans out | photograph both screens, note `MEM`/`MEMSZ` |
-| Samsung logo, then the phone **reboots into Android by itself ~50-60 s after the flash** with no input | the shim ran and its PSCI reset worked — the panel is simply not scanning out the framebuffer (command mode) | record the timing as proof, then port the DSI refresh path; the rest of the probe output is lost for now |
+| Samsung logo, then a **reboot every ~50-60 s with nothing on screen** | the shim ran and its PSCI reset worked, ABL re-boots the same probe — the panel just is not scanning out the framebuffer | record the timing as proof, then port the DSI refresh path; restore stock to stop the loop |
 | `SECURE CHECK FAIL : boot` / red hash-mismatch screen | AMB/AVB refused the unsigned kernel | `./tools/a52q-flash.sh vbmeta`, then flash `BOOT` again |
 | `KG STATE: Prenormal` / "Custom binary blocked by KG" in download mode | Samsung's KG/RMM lock after unlocking | boot stock Android once with wifi/data, confirm `KG STATE: Checking` → `Normal` in download mode, retry |
 | Black screen, phone seems dead but Vol Down + Power reboots it | shim faulted before painting (e.g. bad EL or MMIO) | force reboot, `./tools/a52q-flash.sh restore` |
