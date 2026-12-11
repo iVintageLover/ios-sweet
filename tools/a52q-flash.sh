@@ -19,7 +19,8 @@ cd "$(dirname "$0")/.."
 
 STOCK=backup/stock/boot.img
 STOCK_VBMETA=backup/stock/vbmeta.img
-PROBE=out/a52q-probe-boot.img
+# IMAGE=out/a52q-xnu-boot.img ./tools/a52q-flash.sh probe  flashes another one.
+PROBE=${IMAGE:-out/a52q-probe-boot.img}
 PERMISSIVE_VBMETA=out/a52q-vbmeta-disabled.img
 # Heimdall 1.4.2 (the GitHub master) predates this PIT; use the ~grimler
 # fork 2.x. Built here into ~/.local/bin, which may not be on PATH.
@@ -65,6 +66,25 @@ require_stock() {
 
 cmd_verify() {
 	require_stock
+	[ -f "$PROBE" ] || die "$PROBE missing"
+	[ "$PROBE" = out/a52q-probe-boot.img ] || {
+		# Non-probe images (the XNU one) are checked by tools/a52q-xnu.sh.
+		python3 - "$STOCK" "$PROBE" <<'EOF'
+import sys
+sys.path.insert(0, 'tools')
+import bootimg
+stock = bootimg.parse(open(sys.argv[1], 'rb').read())
+img = bootimg.parse(open(sys.argv[2], 'rb').read())
+ok = (img['file_size'] == stock['file_size'] and img['blobs']['dtb'] == stock['blobs']['dtb']
+      and img['avb_footer'] is False)
+print(f"stock : {stock['file_size']} bytes, dtb {len(stock['blobs']['dtb'])}")
+print(f"image : {img['file_size']} bytes, dtb {len(img['blobs']['dtb'])}, "
+      f"payload {len(img['blobs']['ramdisk'])}, avb {img['avb_footer']}")
+print('dtb/size/no-footer checks', 'passed' if ok else 'FAILED')
+sys.exit(0 if ok else 1)
+EOF
+		return
+	}
 	python3 - "$STOCK" "$PROBE" <<'EOF'
 import gzip, sys
 sys.path.insert(0, 'tools')

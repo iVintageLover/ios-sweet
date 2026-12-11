@@ -64,10 +64,12 @@ BOARDS = {
         # Measured by the 2026-12-11 probe (4 GB part, three banks):
         #   0x80000000 + 0x3dd00000, 0xc0000000 + 0x40000000,
         #   0x100000000 + 0x80000000   (3.92 GB usable, 0xbdd00000..0xc0000000
-        #   is ABL/hyp reserved). The ADT carries one range, so expose the low
-        #   bank first; the rest needs a multi-range memory map in XNU.
-        dram_base=0x80000000,
-        dram_size=0x3dd00000,
+        #   is ABL/hyp reserved). The ADT carries one range; it must NOT include
+        #   the framebuffer at 0x9c000000+0x1700000 (sweet's layout puts the
+        #   kernel above its display memory for the same reason), so use the
+        #   middle bank: 1 GB, bank-aligned, entirely below 4 GB.
+        dram_base=0xc0000000,
+        dram_size=0x40000000,
         high_phys_base=0x100000000,
         high_mem_size=0x80000000,
         # Touch: Zinitix ZT7650 @0x20 on QUP SE7 (a84000), IRQ tlmm gpio 9,
