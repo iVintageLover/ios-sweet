@@ -81,7 +81,8 @@ def node(name, props=(), children=()):
 def build(seed=None, qemu=False, highmem=False, board='sweet', dram=None):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     prof = boards.get(board)
-    phys_base, mem_size = (prof['high_phys_base'], prof['high_mem_size']) if highmem else (PHYS_BASE, MEM_SIZE)
+    low = (prof.get('dram_base', PHYS_BASE), prof.get('dram_size', MEM_SIZE))
+    phys_base, mem_size = (prof['high_phys_base'], prof['high_mem_size']) if highmem else low
     if highmem and dram:
         phys_base, mem_size = dram
     # Carve the panic log off the top so the kernel never allocates over it.

@@ -337,13 +337,38 @@ true for upstream's sweet builds. Milestone 2 needs one of:
 The probe (milestone 1) does **not** need the XNU build: the shim is a plain
 freestanding AArch64 binary and its CI is green.
 
+## First probe on hardware (2026-12-11)
+
+Flashed `out/a52q-probe-boot.img` to `BOOT` with heimdall 2.2.2
+(`BOOT upload successful`), bootloader unlocked (`OEM LOCK: OFF (U)`), stock
+`vbmeta` untouched — **ABL accepted the unsigned kernel**, so the permissive
+vbmeta was never needed. The shim ran and painted a readable console.
+
+| Probe line | Measured | Consequence |
+| --- | --- | --- |
+| `ENTRY` | `el=1`, `dtb_hi=0` | ABL hands over at **EL1**, same as sweet; the EL2 drop in `start.S` is dead code here but stays |
+| `DTB` | `at≈0xABFFD000 size≈0x8BC26` | live tree is ~120 KB bigger than the stock 442 711-byte blob (dtbo overlay applied + nodes injected) |
+| `SPLASH`/`SPLSZ` | `0x9C000000` / `0x1700000` | board-profile guess and stock `cont_splash_region` both correct |
+| `MEM`/`MEMSZ` ×3 | `0x80000000+0x3DD00000`, `0xC0000000+0x40000000`, `0x100000000+0x80000000` | **4 GB part, 3.92 GB usable**; `0xBDD00000..0xC0000000` is ABL/hyp reserved |
+| `INITRD` | `lo=0xA91FE000` | ABL did load a ramdisk; `LOADER "no SWEETXMU payload"` is expected for the probe |
+| `UFS …` | UFSHCI 2.1, `cap=0x1587031F`, `TUR/CAP/READ rc=0`, `lastlba=0x1DA33FF`, GPT 36 entries | internal UFS is readable from the shim; `userdata` ≈107 GiB at lba `0x304E00` |
+| `MMU`/`TCR`/`SCTLR` | `rc=0`, 1 L3 table, Tg16 supported, PARange 40-bit, `0xC00808`→`0xC0180D` | the same pmap setup sweet uses works here |
+| `PSCI`/`GICD`/`SGI1` | PSCI 1.1 / SMCCC 1.1, GICD+GICR ok | kernel patches carry over unchanged |
+| quadrants / text | visible on the panel | **the framebuffer console works** — the command-mode-panel risk is retired |
+
+`tools/boards.py` now carries these numbers (`dram_base`/`dram_size`,
+`high_mem_size = 0x80000000`), and `tools/mkadt.py` prefers a profile's low
+bank when it has one, so `--board a52q` emits
+`dram-base 0x80000000 / dram-size 0x3DC00000` (panic log carved off the top)
+instead of sweet's `0xb0000000`.
+
 ## Milestones
 
 | # | Milestone | State |
 | --- | --- | --- |
-| 0 | Board profile, DTB-driven probe shim, boot-image packer, local build | **done in this tree** |
-| 1 | Probe boot on hardware: splash visibility, RAM map, UFS, GIC/PSCI | waiting for the phone |
-| 2 | XNU kernel boot with `mkadt.py --board a52q --highmem` and the sweet patches | blocked: no hosted Xcode 15/KDK 13.5 (see above) |
+| 0 | Board profile, DTB-driven probe shim, boot-image packer, local build | **done** |
+| 1 | Probe boot on hardware: splash visibility, RAM map, UFS, GIC/PSCI | **done 2026-12-11** — see above |
+| 2 | XNU kernel boot with `mkadt.py --board a52q` and the sweet patches | kernel builds on `macos-15` CI (run 48550087981, artifact `xnu-kernel`); not booted yet |
 | 3 | iOS root image + UFS/HFS root (same `sweet_ufs` driver) | destructive, needs approval |
 | 4 | Touch: Zinitix ZT7650 protocol + RPMh LDO7 rail | kernel patch |
 | 5 | Buttons: PM6150 PON + PM6150L GPIO8; battery | kernel patch |

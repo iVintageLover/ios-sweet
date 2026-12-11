@@ -1,5 +1,46 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> FIRST PROBE BOOTED ON THE A52Q (2026-12-11) <<<
+
+Real hardware. `out/a52q-probe-boot.img` flashed to `BOOT` with heimdall 2.2.2
+("BOOT upload successful"); phone had `OEM LOCK: OFF (U)`, stock `vbmeta`
+untouched, and **ABL accepted the unsigned kernel** — no AVB fallback needed.
+Photos: IMG_0346 (DTB screen), IMG_0347 (diagnostics). Read them with the OCR
+helper below; hex digits OCR badly, so values were cross-checked against PAR /
+SCTLR expectations and the stock DTB.
+
+Observed (not guesses):
+
+- `ENTRY el=00000001 dtb_hi=0` → **ABL enters at EL1**, exactly like sweet. The
+  EL2→EL1 drop in `start.S` never runs on this phone, but keep it.
+- `DTB at≈0xABFFD000 size≈0x8BC26`: the live tree is ~120 KB larger than the
+  stock 442 711 blob (ABL applied the dtbo overlay and injected `/memory`,
+  `/chosen` and friends).
+- `SPLASH 0x9C000000`, `SPLSZ 0x1700000` — the board-profile guess and the stock
+  `cont_splash_region` were both right (`PAR fb` resolves to PA `0x9C001000`).
+- **RAM: 4 GB part, three banks** —
+  `0x80000000 + 0x3DD00000`, `0xC0000000 + 0x40000000`,
+  `0x100000000 + 0x80000000` (3.92 GB usable). Hole
+  `0xBDD00000..0xC0000000` (36.7 MB) is ABL/hyp reserved. The shelf-guess
+  `high_mem_size 0xFCC00000` in `tools/boards.py` was wrong for this variant.
+- `INITRD lo=0xA91FE000`, `LOADER "no SWEETXMU payload"` (expected for the probe).
+- UFS read-only works end to end: UFSHCI 2.1, `cap=0x1587031F`, `hce=1`,
+  `hcs=0x10F`, `TUR/CAP/LUN0 READ rc=0`, `lastlba=0x1DA33FF` (128 GB part),
+  MBR `0xAA55` type `0xEE`, GPT with 36 entries. Partitions seen: `dsp`,
+  `modem`, `boot`, `recovery`, `apnhlos`, `super`, `prism`, `cache`,
+  `userdata` (~107 GiB at lba `0x304E00`) — plenty for the iOS root.
+- MMU probe clean: `rc=0`, one L3 table, `ID_AA64MMFR0` PARange=2 (40-bit PA)
+  and Tg16 supported; SCTLR `0xC00808` → `0xC0180D`; PARs for image/fb/gic all
+  resolve.
+- PSCI 1.1 / SMCCC 1.1, GICD+GICR probe fine, VTIMER/SGI1 fine.
+- **The panel scans out the framebuffer**: text painted at `0x9C000000` was
+  photographed legibly. The "command-mode panel" risk that dominated the plan
+  is retired for the shim — an on-screen console works.
+
+Reading the photos: `swiftc -O ocr.swift -o ocr && ./ocr IMG_0346.jpeg`
+(Vision OCR, prints `y= x= text` per line; crop+upscale the value column with
+PIL when a hex digit is ambiguous).
+
 ### >>> A52q PORT HANDOFF (2026-12-10, read first for the Samsung port) <<<
 
 Target: Samsung Galaxy A52 4G (`a52q`, SM-A525F), Qualcomm SM7125 /

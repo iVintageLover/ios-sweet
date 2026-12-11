@@ -61,10 +61,15 @@ BOARDS = {
         # atoll.dtsi ufshc@1d84000 (+ ICE @1d90000, unused by the driver).
         ufs=0x01d84000,
         ufs_size=0x3000,
-        # Same high-bank split as sweet on the 6 GB variant; override with
-        # --dram-base/--dram-size after the live DTB dump says otherwise.
+        # Measured by the 2026-12-11 probe (4 GB part, three banks):
+        #   0x80000000 + 0x3dd00000, 0xc0000000 + 0x40000000,
+        #   0x100000000 + 0x80000000   (3.92 GB usable, 0xbdd00000..0xc0000000
+        #   is ABL/hyp reserved). The ADT carries one range, so expose the low
+        #   bank first; the rest needs a multi-range memory map in XNU.
+        dram_base=0x80000000,
+        dram_size=0x3dd00000,
         high_phys_base=0x100000000,
-        high_mem_size=0xfcc00000,
+        high_mem_size=0x80000000,
         # Touch: Zinitix ZT7650 @0x20 on QUP SE7 (a84000), IRQ tlmm gpio 9,
         # AVDD pm6150l_l7 (RPMh LDO7, 3.0 V). Display reset tlmm gpio 8.
         touch_bus='i2c',
