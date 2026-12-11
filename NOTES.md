@@ -1,5 +1,41 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> XNU RUNS ON THE A52Q (2026-12-11) <<<
+
+Second flash of the day: `out/a52q-xnu-boot.img` (shim kernel + `SWEETXNU`
+payload with the CI `xnu-kernel` Mach-O, a52q ADT, 96 MiB, no AVB footer).
+`BOOT upload successful`, reboot, stock bootloader still untouched.
+
+Observed on the panel (kprintf over the sweet fb console, `debug=0xc serial=3
+cpus=1 keepsyms=1 -enable_kprintf_spam -noprogress`):
+
+- all early stages: `SWEET EARLY 20 kprintf startup complete` and the
+  `SWEET ...` pseudo-driver banners (AKS, WDT, SURF, HID buttons/touch,
+  BATTERY static fallback, `SWEET FB: AppleCLCD 1080x2400 stride 4320 at
+  0x9c000000 ... presented as 1125x2436`);
+- `BANK`/`IPC_PTHREAD_PRIORITY subsystem is initialized`, `panic_trace`,
+  `Initializing serial KDP`, `iBoot version: sweet-shim`, `keepsyms`,
+  `vnguard`, pthread/`SWEET AMFI` registration;
+- VM up: `kmem` ranges, `kmem_large_ranges[5] ... (240G)`, `vm_compressor_mode`,
+  all `zone_init` maps (19G/25G zone maps), `VM bootstrap done: 85 maps, 165
+  entries and 502 holes left`, `IOKit IOMD setownership ENABLED`.
+
+Then the screen stops changing (2+ min, no panic, no reboot). The last text is
+around the end of `vm_mem_bootstrap`. **Diagnosis (not confirmed on hardware):
+no root device exists** — the payload carries no RAM disk and the cmdline has
+no `rd=`, so `bsd_autoconf`/`IOFindBSDRoot` matches `IOMedia`+`Content
+Apple_HFS` and waits forever, which on this macOS-config arm64 kernel goes into
+`IOSetRecoveryBoot()` instead of printing `Still waiting for root device`
+(iokit/bsddev/IOKitBSDInit.cpp). sweet hit the same state in 0020 ("KERNEL
+INIT COMPLETE, WAITING FOR ROOT"). MMU/physmap/console/ADT/fb are therefore
+validated on a52q: the a52q deltas that remain are root + drivers + userland.
+
+Next image built (not flashed yet): same kernel + ADT with a static arm64
+Mach-O init as the RAM disk (`out/sweet-init`, `tools/mkinit.py` around
+`tools/sweet-init.S`), cmdline `rd=md0 ...`. mockfs serves the RAM-disk
+Mach-O as `/sbin/launchd`, so this proves `bsd_init` → exec → PID 1 without
+touching `userdata`. `tools/a52q-xnu.sh` grew `--ramdisk` for this.
+
 ### >>> FIRST PROBE BOOTED ON THE A52Q (2026-12-11) <<<
 
 Real hardware. `out/a52q-probe-boot.img` flashed to `BOOT` with heimdall 2.2.2

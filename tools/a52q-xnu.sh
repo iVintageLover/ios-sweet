@@ -4,7 +4,7 @@
 #   kernel Mach-O -> ADT (mkadt --board a52q) -> shim payload (mkpayload)
 #   -> BOOT image + Odin tar (a52q-pack --payload).
 #
-#   ./tools/a52q-xnu.sh KERNEL [--cmdline "..."] [--tag NAME]
+#   ./tools/a52q-xnu.sh KERNEL [--cmdline "..."] [--ramdisk IMAGE] [--tag NAME]
 #
 # KERNEL is the Mach-O from CI (artifact "xnu-kernel": kernel.development,
 # or kernel.release for a RELEASE build). Output:
@@ -30,9 +30,11 @@ shift || true
 # Zinitix/PM6150 paths are written.
 CMDLINE=${CMDLINE:-"cpus=6 sweetfb_noconsole=0 sweettouch=0 sweetkeys=0"}
 TAG=a52q
+RAMDISK=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--cmdline) CMDLINE=$2; shift 2 ;;
+	--ramdisk) RAMDISK=$2; shift 2 ;;
 	--tag)     TAG=$2; shift 2 ;;
 	*) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
 	esac
@@ -52,7 +54,12 @@ printf '== ADT (--board a52q)\n'
 python3 tools/mkadt.py "$ADT" --board a52q
 
 printf '== payload\n'
-python3 tools/mkpayload.py "$KERNEL" "$ADT" "$PAYLOAD" --cmdline "$CMDLINE"
+if [ -n "$RAMDISK" ]; then
+	[ -f "$RAMDISK" ] || { printf 'missing ramdisk %s\n' "$RAMDISK" >&2; exit 1; }
+	python3 tools/mkpayload.py "$KERNEL" "$ADT" "$PAYLOAD" --cmdline "$CMDLINE" --ramdisk "$RAMDISK"
+else
+	python3 tools/mkpayload.py "$KERNEL" "$ADT" "$PAYLOAD" --cmdline "$CMDLINE"
+fi
 
 printf '== boot image\n'
 python3 tools/a52q-pack.py --stock "$STOCK" --kernel shim/out/Image \

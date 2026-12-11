@@ -374,8 +374,8 @@ instead of sweet's `0xb0000000`.
 | --- | --- | --- |
 | 0 | Board profile, DTB-driven probe shim, boot-image packer, local build | **done** |
 | 1 | Probe boot on hardware: splash visibility, RAM map, UFS, GIC/PSCI | **done 2026-12-11** — see above |
-| 2 | XNU kernel boot with `mkadt.py --board a52q` and the sweet patches | kernel builds on `macos-15` CI (run 48550087981, artifact `xnu-kernel`); not booted yet |
-| 3 | iOS root image + UFS/HFS root (same `sweet_ufs` driver) | destructive, needs approval |
+| 2 | XNU kernel boot with `mkadt.py --board a52q` and the sweet patches | **done 2026-12-11** — CI kernel 48550087981 booted: early stages 1–20, all `SWEET` pseudo-drivers, zone maps, `VM bootstrap done`, then waits for a root device (no `rd=`). Panel console works. |
+| 3 | iOS root image + UFS/HFS root (same `sweet_ufs` driver) | next: `rd=md0` + static init (non-destructive), then HFS image in `userdata` (destructive, needs approval) |
 | 4 | Touch: Zinitix ZT7650 protocol + RPMh LDO7 rail | kernel patch |
 | 5 | Buttons: PM6150 PON + PM6150L GPIO8; battery | kernel patch |
 | 6 | Display: cmd-mode panel presentation (may need DSI kick / TE) | research |
@@ -383,10 +383,13 @@ instead of sweet's `0xb0000000`.
 
 ## Known risks / unknowns
 
-- **Splash visibility** is the single most important unknown. The A52 panel is
-  command mode; if ABL puts the DSI controller to sleep before jumping to the
-  kernel, writes to `0x9C000000` are invisible and the port needs a display
-  driver much earlier. The quadrant test decides this on the first boot.
+- ~~**Splash visibility**~~ **retired 2026-12-11**: the panel scans out the
+  framebuffer from the shim and from kprintf, so the command-mode panel is not
+  a blocker for a text console.
+- **Root device** is the current wall: with no `rd=` the macOS-config arm64
+  kernel ends in `IOFindBSDRoot` → `IOSetRecoveryBoot` and stops printing.
+  The next milestone is a RAM-disk init (`rd=md0`, mockfs) to prove
+  `bsd_init` → exec → PID 1.
 - **ABL may not zero-pad the decompressed Image.** The shim's `.bss` and stack
   are part of `image_size` (the file is padded to `_end`), so a correct gunzip
   gives zeroed bytes; no runtime relocation is used (the image is
