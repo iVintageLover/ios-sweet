@@ -1,5 +1,45 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q MILESTONE: PID 1 RUNS ON HARDWARE (2026-12-27) <<<
+
+Flashed the a8b60ce kernel + `out/a52q-kryo470-test.adt` (the 8 CPU
+compatible strings byte-swapped to `qcom,kryo470` so SweetCPU matches) +
+`out/sweet-init` RAM disk, cmdline `rd=md0 debug=0xc serial=3 cpus=1
+keepsyms=1 -enable_kprintf_spam startup_debug=1 -noprogress
+sweetfb_noconsole=0 sweettouch=0 sweetkeys=0`. `BOOT upload successful`.
+Rebooted; screen (wrapped layout, so the heartbeat lines keep cycling) showed
+the complete boot:
+
+- `SWEET CPU: 1/1 CPUs initialized, SGI1 verified`
+- `MAC Framework successfully initialized`
+- `SWEET AMFI: platform binary policy registered (0)`,
+  `SWEET Sandbox: permissive policy registered (0)`,
+  `SWEET HFS: hfs-627.100.6 registered`, dlil/Skywalk/bsd_autoconf all up
+- `Added memory device md0/rmd0 (...)`
+- **`BSD root: md0, major 1, minor 0`**
+- `load_init_program: attempting to load
+  /usr/appleinternal/sbin/launchd.development`
+- `load_init_program: attempting to load /sbin/launchd`
+- **`*** SWEET userspace: init running as PID 1 ***`**
+- continuous `SWEET init: still alive` heartbeats from the static `out/sweet-init`
+
+**The SweetCPU diagnosis was exact:** the only thing blocking boot was the
+missing IOKit match for `qcom,kryo465`. `SWEET CPU: 1/1 CPUs initialized`
+proves the CPU path + self-SGI + `ml_set_max_cpus` works on a52q with
+`cpus=1`. The test ADT workaround must not become permanent; the proper fix is
+patch 0082 (second SweetCPU personality for `qcom,kryo465`). CI run
+**52151186086** (commit 5129ac1) is in progress to produce that kernel. Once
+downloaded, rebuild with the normal `out/a52q.adt` (no compatible swap).
+
+**Next hardware validation (non-destructive):** with the proper kernel + normal
+ADT, boot `rd=ufsroot0 sweetusb=2 ...` (read-only UFS root, no `ufsrw`) to
+confirm `SWEET UFS: "userdata" on LUN 0: first block 0x304e00, 109643 MiB,
+read-only` and test the a52q USB CDC-ECM live log (`tools/a52q-usbnet.sh`).
+`userdata` still holds Android data, so HFS mount should fail cleanly and
+retry; no writes happen. After that, the real step is the iPhone10,3 iOS
+16.7.16 (20H392) IPSW -> `tools/mkiosroot.sh` HFS root -> explicit user
+confirmation before writing `userdata`.
+
 ### >>> A52Q HANG FOUND: CPU DRIVER NEVER MATCHED (2026-12-27) <<<
 
 Booted a8b60ce image (normal ADT, rd=md0, startup_debug=1 and
