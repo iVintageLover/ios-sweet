@@ -1,5 +1,52 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q iOS 16 ROOT IMAGE BUILT (2026-12-27) <<<
+
+User freed disk space on the Mac (55 GiB free). IPSW found at
+`/Users/mtthw/Downloads/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw`
+(6,171,035,648 B, SHA256 `ece1194f...68fb`, BuildManifest 16.7.16/20H392
+iPhone10,3/10,6). Extracted the 3 DMGs (sizes and SHA256 in shell output;
+matching sweet's iPhone X 20H392 set): OS rootfs `087-86698-044.dmg`
+(4,730,814,044 B, raw APFS), SystemOS cryptex `087-86593-047.dmg`
+(2,743,074,816 B), AppOS cryptex `087-86715-047.dmg` (10,485,760 B).
+
+Built the sweet-style HFS+ root on this Mac without sudo via a headless
+Lima Ubuntu 24.04 VM (`brew install lima`, vz driver, 40 GiB sparse disk):
+- Installed `hfsprogs`, `rsync`, `linux-modules-extra-$(uname -r)` (needed
+  the `hfsplus` kernel module; Ubuntu cloud image lacked it), then built
+  `apfs-fuse` from `sgan81/apfs-fuse` into `/usr/local/bin/apfs-fuse`
+  (Ubuntu 24.04 has no `apfs-fuse` package; cmake policy 3.5 + `-include
+  cstdint` flags).
+- Ran `tools/mkiosroot.sh OS SYSTEMOS APPOS OUT 16G` inside the VM:
+  `Initialized ... as a 16 GB HFS Plus volume with a 8192k journal`;
+  copied OS root + cryptexes, hard-linked the 44 dyld-cache files and 19
+  cryptex-only files, created logd dirs (uid/gid 272) and keybag; `fsck_hfs
+  -f -y` repaired and recheck says `The volume iOSRoot appears to be OK.`
+- Copied the image out to host:
+  `/Users/mtthw/iosroot-build/ios16-root-20H392.img`, 17,179,869,184 B
+  (16 GiB), 12 GiB used, SHA256
+  `6d5ba85bdabedf639be457d7f9d5750b9d68bc9e3d4bd557384950f97aa9a53a`
+  (identical in VM and host). VM and extracted DMGs then deleted to free
+  host disk (36 GiB free). Host macOS mount of the Linux-made HFSX image
+  fails (`mount_hfs: Invalid argument` / no mountable filesystems); not
+  needed — XNU mounts the same image format and Linux fsck is clean.
+- Not yet flashed to `userdata`. Note PIT USERDATA entry has
+  `Partition Block Count: 0` (dynamic to end of LUN; starts at block
+  3165696 = 0x304e00), so heimdall will need `--skip-size-check`; raw
+  image is 16 GiB and fits in the 109029 MiB partition. Destructive step:
+  needs explicit user confirmation before writing.
+
+**CI runner capacity issue (2026-12-27):** GitHub-hosted macOS arm64
+runner pool (`macos-15`) was capacity-constrained; two patch-0083 runs
+(`52153990989` push and its rerun) never acquired a runner and were
+auto-cancelled after 15m02s with annotation "The job was not acquired by
+Runner of type hosted" / "Due to capacity constraints, jobs targeting
+macOS arm64 runners may experience longer queue times". Dispatched
+`xnu.yml` to `runner=macos-15-intel` (x64) at 19:15 UTC: run **52158250261**
+(commit 90c1be5, includes patch 0083) acquired a runner and is building.
+Next: download its kernel, build `rd=ufsroot0 sweetusb=2` image, test USB
+live log, then (after explicit confirmation) flash root image to USERDATA.
+
 ### >>> A52Q PATCH 0082 KERNEL VALIDATED ON HARDWARE (2026-12-27) <<<
 
 Flashed `out/a52q-xnu-boot.img` (CI 52151186086 kernel with the second
