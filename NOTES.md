@@ -1,5 +1,55 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q UFS ROOT READ-ONLY OK; USB LIVE LOG EP0 FIX (2026-12-27) <<<
+
+**Proper kernel built.** CI run **52151186086** (commit 5129ac1, patch 0082
+second SweetCPU personality for `qcom,kryo465`) succeeded. Artifact
+`xnu-kernel` -> `kernel.development.sweet` 17,205,024 B, SHA256
+`1a5b3e2fc779a1eecbae3949c4d15dd7ef73f373889133b9a3c23fe7bbcb372d`
+(matches artifact SHA256SUMS). Downloaded to `/tmp/ci-xnu-52151186086/`,
+copied to `out/kernel.development.sweet`; the old 26db2acc kernel kept as
+`out/kernel.development-26db2acc.sweet`. Rebuilt `out/a52q-xnu-boot.img`
+with the new kernel + normal `out/a52q.adt` (kryo465, no compatible swap) +
+`out/sweet-init` RAM disk; cmdline `rd=md0 debug=0xc serial=3 cpus=1
+keepsyms=1 -enable_kprintf_spam startup_debug=1 -noprogress
+sweetfb_noconsole=0 sweettouch=0 sweetkeys=0`. Payload ADT check: 8x
+`qcom,kryo465`, 0x `qcom,kryo470`, RAMDisk present. Flash pending; should
+reproduce PID 1 without the ADT hack.
+
+**UFS root read-only path verified on a52q.** Booted the old 26db2acc kernel
++ `out/a52q-kryo470-test.adt` with `rd=ufsroot0 sweetusb=2` (no `ufsrw`):
+`SWEET UFS: "userdata" on LUN 0: first block 0x304e00, 109029 MiB,
+read-only, DMA at 0xc3200000`. HFS mount of the Android `userdata` fails
+cleanly (`hfs_ValidateHFSPlusVolumeHeader: unknown Volume Signature : c7ce`,
+`hfs_mountfs returned error=22`, `cannot mount root, errno = 19`) and
+`BSD root: vfsroot0` retries forever; no writes. So `sweet_ufs` reads
+`userdata` end-to-end on a52q; only an actual HFS+ root is missing.
+
+**USB live log (`sweetusb=2`) fails at ep0 on a52q.** `ue0` comes up
+(`SWEET USB: ue0 192.168.7.2/24 up (err 0)`) and the host never sees a USB
+interface because DWC3 ep0 setup fails:
+- a52q DWC3 is v3.30a (`GSNPSID 0x5533330a`), sweet is v3.20a.
+- `GUSB2PHYCFG` 0x00002500 has ENBLSLPM (bit 8) set; ABL leaves it set on
+  a52q. DWC3 3.30a requires `SUSPHY`/`ENBLSLPM` cleared before endpoint
+  commands at HS/FS speed (programming guide 3.2.2; Linux clears them in
+  `dwc3_send_gadget_ep_cmd`). Stock a52q DT also has
+  `snps,dis_enblslpm_quirk` + `snps,dis_u2_susphy_quirk`.
+- trace: `soft reset done` then `SWEET USB: ep0 cmd 0x1 timeout` (cmd 1 =
+  SETEPCONFIG; cmd 9 DEPSTARTCFG completed) -> `endpoint 0 setup failed`.
+
+**Patch 0083** (`0083-sweet-usb-clear-lpm-bits.patch`): clear
+`GUSB2PHYCFG.SUSPHY|ENBLSLPM` after the gadget soft reset; also fix the probe
+clock on/off test to use CBCR bit 0 (branch enable) instead of bit 31, since
+a52q `ahb2phy` CBCR reads 0x00000000 (old check misread it). Also confirmed
+from stock DTB: a52q QUSB2 PHY is `qusb@88e3000` (not sweet's 0x088e2000);
+its GCC cfg_ahb clock is GCC_USB_PHY_CFG_AHB2PHY_CLK (offset 0x6a004, same
+as sweet) and its reset is GCC_QUSB2PHY_PRIM_BCR (0x26000). Not touched yet;
+first test whether clearing ENBLSLPM lets ep0 enumerate using ABL's PHY state.
+
+**Next:** flash the proper-kernel `rd=md0` image (validates 0082), wait for
+CI kernel with 0083, then boot `rd=ufsroot0 sweetusb=2` again to get the live
+log. Still waiting on the iPhone10,3 iOS 16.7.16 (20H392) IPSW download.
+
 ### >>> A52Q MILESTONE: PID 1 RUNS ON HARDWARE (2026-12-27) <<<
 
 Flashed the a8b60ce kernel + `out/a52q-kryo470-test.adt` (the 8 CPU
