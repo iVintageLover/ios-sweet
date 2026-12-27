@@ -1,5 +1,49 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q BOOT TRACE: MISSING -enable_kprintf_spam (2026-12-27) <<<
+
+After the first XNU boot (which had `-enable_kprintf_spam`), the next images
+(`rd=md0`, `rd=ufsroot0`, `startup_debug=1`, no-fbcon ADT) were built without
+it. In a DEVELOPMENT kernel `disable_kprintf_output` starts true and only
+`-enable_kprintf_spam` clears it (pexpert/arm/pe_kprintf.c); `debug=0xc` clears
+only `disable_serial_output`. So every `kernel_bootstrap:` /
+`kernel_startup_initialize_upto[...]` line from `startup_debug=1` is a
+`kprintf` and was silently dropped. That explains why none appeared on screen.
+`printf`/`IOLog` (via `console_write` -> `_cnputs`) did print, which is why the
+rest of the boot was visible.
+
+Also learned on the 2026-12-11 -> 2026-12-27 diagnostic boots:
+
+- Flash e653e2b (`rd=ufsroot0 sweetusb=2 startup_debug=1`, normal ADT):
+  no USB Ethernet appeared on the Mac. But `sweetusb=2` only starts from
+  `sweet_ufs_init()` inside `IOFindBSDRoot()` (after a 30 s IOService wait),
+  and it uses sweet's hardcoded GCC/QUSB2 offsets; silence does not yet say
+  whether the kernel missed bsd_init or a52q's USB clocks/PHY differ.
+- Flash bc26112 (`--no-fbcon` ADT, same cmdline): screen shows only
+  `SWEET EARLY 1..20`, which is expected because the early marker is
+  independent of /sweet-fbcon, while kprintf now goes to the RAM ring and
+  cannot be displayed. No USB Ethernet either, so still no ordered log.
+- `-enable_kprintf_spam` is definitely implemented in this kernel (string in
+  `out/kernel.development.sweet`, pe_kprintf.c lines 48-50).
+- The `SWEET EARLY` / fbcon boots prove the panel console works; fbcon is not
+  obviously minutes-slow (hundreds of lines printed within seconds).
+
+**Image now in `out/a52q-xnu-boot.img` (flash pending):** normal ADT (with
+`sweet-fbcon`), kernel `out/kernel.development.sweet`, `--ramdisk
+out/sweet-init` (called "RAMDisk" in the payload, so `rd=md0` should reach
+mockfs and exec the static init as PID 1). Cmdline:
+
+```
+rd=md0 debug=0xc serial=3 cpus=1 keepsyms=1 -enable_kprintf_spam
+startup_debug=1 -noprogress sweetfb_noconsole=0 sweettouch=0 sweetkeys=0
+```
+
+Next: flash it, reboot, note the LAST `kernel_bootstrap:` /
+`kernel_bootstrap_thread:` line on the panel (it is the step where we hang if
+no `BSD root: md0` follows), and whether `BSD root: md0` -> `load_init_program`
+-> `*** SWEET userspace: init running as PID 1 ***` appears. Saved previous
+images: `out/a52q-xnu-ramdisk.img` (rd=md0, no spam), `out/a52q-xnu-ufsroot-nofbcon.img`.
+
 ### >>> XNU RUNS ON THE A52Q (2026-12-11) <<<
 
 Second flash of the day: `out/a52q-xnu-boot.img` (shim kernel + `SWEETXNU`
