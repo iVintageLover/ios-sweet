@@ -78,7 +78,7 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, highmem=False, board='sweet', dram=None):
+def build(seed=None, qemu=False, highmem=False, board='sweet', dram=None, no_fbcon=False):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     prof = boards.get(board)
     low = (prof.get('dram_base', PHYS_BASE), prof.get('dram_size', MEM_SIZE))
@@ -258,7 +258,8 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', dram=None):
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, fbcon, buttons, pram] + product + ([] if qemu else [ufs]))
+    ], [chosen, defaults, cpus, arm_io] + ([] if no_fbcon else [fbcon]) +
+        [buttons, pram] + product + ([] if qemu else [ufs]))
 
 
 if __name__ == '__main__':
@@ -272,6 +273,8 @@ if __name__ == '__main__':
                     help='override the high-bank base (with --highmem)')
     ap.add_argument('--dram-size', type=lambda v: int(v, 0),
                     help='override the high-bank size (with --highmem)')
+    ap.add_argument('--no-fbcon', action='store_true',
+                    help='omit /sweet-fbcon (diagnostic boots: console to RAM log / USB only)')
     ap.add_argument('--dump', action='store_true')
     a = ap.parse_args()
     dram = None
@@ -279,7 +282,7 @@ if __name__ == '__main__':
         if a.dram_base is None or a.dram_size is None:
             ap.error('--dram-base and --dram-size go together')
         dram = (a.dram_base, a.dram_size)
-    root = build(qemu=a.qemu, highmem=a.highmem, board=a.board, dram=dram)
+    root = build(qemu=a.qemu, highmem=a.highmem, board=a.board, dram=dram, no_fbcon=a.no_fbcon)
     blob = adt.serialize(root)
     open(a.out, 'wb').write(blob)
     if a.dump:

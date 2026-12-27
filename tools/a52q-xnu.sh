@@ -4,7 +4,7 @@
 #   kernel Mach-O -> ADT (mkadt --board a52q) -> shim payload (mkpayload)
 #   -> BOOT image + Odin tar (a52q-pack --payload).
 #
-#   ./tools/a52q-xnu.sh KERNEL [--cmdline "..."] [--ramdisk IMAGE] [--tag NAME]
+#   ./tools/a52q-xnu.sh KERNEL [--cmdline "..."] [--ramdisk IMAGE] [--adt ADT] [--tag NAME]
 #
 # KERNEL is the Mach-O from CI (artifact "xnu-kernel": kernel.development,
 # or kernel.release for a RELEASE build). Output:
@@ -31,17 +31,18 @@ shift || true
 CMDLINE=${CMDLINE:-"cpus=6 sweetfb_noconsole=0 sweettouch=0 sweetkeys=0"}
 TAG=a52q
 RAMDISK=
+ADT=out/a52q.adt
 while [ $# -gt 0 ]; do
 	case $1 in
 	--cmdline) CMDLINE=$2; shift 2 ;;
 	--ramdisk) RAMDISK=$2; shift 2 ;;
+	--adt)     ADT=$2; shift 2 ;;
 	--tag)     TAG=$2; shift 2 ;;
 	*) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
 	esac
 done
 
 STOCK=backup/stock/boot.img
-ADT=out/a52q.adt
 PAYLOAD=out/payload-a52q.bin
 BOOTIMG=out/a52q-xnu-boot.img
 TAR=out/AP_a52q_xnu.tar
@@ -50,8 +51,10 @@ TAR=out/AP_a52q_xnu.tar
 [ -f shim/out/Image ] || { printf 'missing shim/out/Image, run shim/build.sh\n' >&2; exit 1; }
 mkdir -p out
 
-printf '== ADT (--board a52q)\n'
-python3 tools/mkadt.py "$ADT" --board a52q
+if [ "${ADT_BUILT:-}" != 1 ]; then
+	printf '== ADT (--board a52q)\n'
+	python3 tools/mkadt.py "$ADT" --board a52q
+fi
 
 printf '== payload\n'
 if [ -n "$RAMDISK" ]; then
