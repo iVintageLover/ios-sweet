@@ -1,5 +1,66 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q HANG FOUND: CPU DRIVER NEVER MATCHED (2026-12-27) <<<
+
+Booted a8b60ce image (normal ADT, rd=md0, startup_debug=1 and
+`-enable_kprintf_spam`). The panel trace (note the fbcon ring wraps: the
+newest lines appear at the top after wrap, not the bottom) ran all the way to:
+
+```
+kernel_bootstrap: PE_init_iokit
+...
+kernel_bootstrap: early_boot
+...
+kernel_bootstrap: mac_policy_initmach
+kernel_bootstrap: vnguard_policy_init
+kernel_bootstrap: dtrace_early_init
+kernel_bootstrap: trust_cache_init
+kernel_bootstrap: OSKextRemoveKextBootstrap
+kernel_bootstrap: machine_lockdown
+kernel_bootstrap: kernel_do_post - done
+kernel_bootstrap: PE_lockdown_iokit
+SWEET: starting device-tree platform expert
+SWEET: platform expert registered
+SWEET AKS: AppleKeyStore registered (no passcode, unlocked)
+SWEET WDT: Watchdog registered (accepts check-ins, never fires)
+SWEET SURF: IOCoreSurfaceRoot registered
+SWEET HID: buttons registered (test every 8 s)
+SWEET HID: touch registered
+SWEET BATTERY: static fallback, 100% 4200mV external=1 charging=0
+SWEET FB: AppleCLCD 1080x2400 stride 4320 at 0x9c000000, default surface 1,
+presented as 1125x2436
+```
+
+Then nothing (no panic, no `BSD root: md0`).
+
+**Cause (code-confirmed): SweetCPU never matches on a52q.** The IOKit
+personality table matches SweetCPU only on `IONameMatch = 'qcom,kryo470'`
+(sweet's compatible), while `tools/boards.py` gives a52q CPUs
+`qcom,kryo465`. SweetCPU::start is therefore never called, so nobody calls
+`ml_set_max_cpus()` / `ml_cpu_init_completed()`. Right after
+`PE_lockdown_iokit()` returns, `kernel_bootstrap_thread` calls
+`kperf_init_early()` -> `ml_wait_max_cpus()`, which sleeps forever until
+`ml_set_max_cpus()` is called. That is the stall after the SWEET FB banner.
+The missing `SWEET CPU: requested=...` / `boot CPU ...` lines in the trace
+agree. The same code path is used on sweet, and its `SWEET CPU` log lines are
+present there.
+
+**Immediate hardware test (built, flash pending, no kernel rebuild needed):**
+`out/a52q-kryo470-test.adt` is `out/a52q.adt` with the 8 `qcom,kryo465`
+compatible strings byte-replaced by `qcom,kryo470` (same length; only a test
+workaround). `out/a52q-xnu-boot.img` = same a8b60ce kernel + this test ADT
++ `out/sweet-init` RAM disk + same cmdline as above. Saved previous image:
+`out/a52q-xnu-nocpumatch.img`. If the diagnosis is right, the next boot should
+print `SWEET CPU: ...` lines, then `BSD root: md0` -> `load_init_program` ->
+`*** SWEET userspace: init running as PID 1 ***`.
+
+**Proper fix: `xnu/patches/0082-sweet-cpu-match-kryo465.patch`** adds a second
+SweetCPU personality matching `qcom,kryo465` (leaves sweet's `qcom,kryo470`
+entry untouched). Push it to fork/main so CI builds a kernel that works with
+the real a52q ADT (no ADT compatible hack). After that build is downloaded,
+regenerate the image with the normal `out/a52q.adt` and `--ramdisk
+out/sweet-init`.
+
 ### >>> A52Q BOOT TRACE: MISSING -enable_kprintf_spam (2026-12-27) <<<
 
 After the first XNU boot (which had `-enable_kprintf_spam`), the next images
