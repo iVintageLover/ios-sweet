@@ -1,5 +1,26 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q PATCH 0082 KERNEL VALIDATED ON HARDWARE (2026-12-27) <<<
+
+Flashed `out/a52q-xnu-boot.img` (CI 52151186086 kernel with the second
+SweetCPU personality for `qcom,kryo465`, **unmodified** `out/a52q.adt` with
+8x `qcom,kryo465`, `out/sweet-init` RAM disk, `rd=md0`). `BOOT upload
+successful`. Screen trace:
+
+- `SWEET CPU: requested=1 selected=1` / `cpu=0 entered initCPU mpidr=0x0` /
+  `came alive; SGI1 OK` / `SWEET CPU: 1/1 CPUs initialized, SGI1 verified`
+- Copyright line (so `bsd_init()` ran), MAC framework, AMFI/Sandbox/HFS,
+  dlil/Skywalk, `bsd_autoconf`
+- `Added memory device md0/rmd0 ...`
+- `BSD root: md0, major 1, minor 0`
+- `load_init_program: attempting to load .../launchd.development` -> `/sbin/launchd`
+- `*** SWEET userspace: init running as PID 1 ***` with continuous heartbeats.
+
+The ADT compatible-swap workaround is retired: the CI kernel with patch 0082
+reaches PID 1 on a52q with the real ADT. Current `out/a52q-xnu-boot.img` is
+this image. Next: CI 52153990989 (patch 0083) for the USB live log, then build
+`rd=ufsroot0 sweetusb=2` with that kernel and retry the Mac USB listener.
+
 ### >>> A52Q UFS ROOT READ-ONLY OK; USB LIVE LOG EP0 FIX (2026-12-27) <<<
 
 **Proper kernel built.** CI run **52151186086** (commit 5129ac1, patch 0082
