@@ -4,10 +4,33 @@
 
 **CI run 52158250261 (macos-15-intel, commit 90c1be5, patch 0083)
 SUCCEEDED** after 1h19m (`gh run view 52158250261 --repo
-iVintageLover/ios-sweet`). Artifacts `xnu-kernel` and `xnu-buildtree`
-exist; download in progress to `research/ci-52158250261/`. Next: verify
-SHA, build `rd=ufsroot0 sweetusb=2` image with patch-0083 kernel, test
-USB live log, then boot root once USERDATA is written.
+iVintageLover/ios-sweet`). Downloaded `xnu-kernel` to
+`research/ci-52158250261/kernel.development.sweet` (17,188,688 B,
+SHA256 `66fd536c48892d9a3966bf120a4272bda75f25b8656d47e93659492a755745c4`,
+matches artifact SHA256SUMS); copied to `out/kernel.development-0083.sweet`.
+Built patch-0083 test images with normal `out/a52q.adt`:
+- `out/a52q-xnu-root-0083.img` (SHA256 `d06d5be7...8c519`): `rd=ufsroot0
+  ... ufsrw=1 rootrw=1 ... sweetusb=2` (also copied to
+  `out/a52q-xnu-boot.img`).
+- `out/a52q-xnu-md0-0083.img` (SHA256 `dd0d9b20...32f39`): `rd=md0
+  ... sweetusb=2`, ramdisk `out/sweet-init` (can test USB live log
+  before USERDATA is written).
+Not yet flashed; waiting on device power-cycle.
+
+**Verbose USERDATA retry (2026-12-28, `research/flash-userdata-retry2.log`
+with libusb debug and `research/flash-userdata-retry3.log`):** after the
+power-cycle, handshake and session worked; sent first 30 MiB sequence of
+USERDATA (all 30 part responses OK), then the phone answered the
+`EndPhoneFileTransferPacket` **immediately (not a 120 s timeout)** with
+an 8-byte packet that `ResponsePacket(0x66)` could not unpack:
+`ERROR: Failed to unpack received packet.` then
+`ERROR: Failed to confirm end of file transfer sequence!`. End-session
+also got an 8-byte packet that failed to unpack. Session hung again
+(handshake `Result: -7` until next power-cycle). A local Heimdall build
+at `/tmp/heimdall-src/build/bin/heimdall` now prints the raw response
+type and second word (`ResponsePacket: expected type=... got type=...
+word2=...`) to identify the bootloader's response/error code on the next
+attempt.
 
 **First USERDATA flash attempt failed** (`research/flash-userdata-a52q-root.log`):
 combined `heimdall flash --BOOT out/a52q-xnu-root-0082.img --USERDATA
