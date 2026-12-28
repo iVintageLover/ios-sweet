@@ -1,0 +1,131 @@
+diff --git a/heimdall/source/BridgeManager.cpp b/heimdall/source/BridgeManager.cpp
+index 7337aab..b682b98 100644
+--- a/heimdall/source/BridgeManager.cpp
++++ b/heimdall/source/BridgeManager.cpp
+@@ -20,7 +20,9 @@
+ 
+ // C Standard Library
+ #include <cstdio>
++#include <cstdlib>
+ #include <fstream>
++#include <sys/stat.h>
+ 
+ // libusb
+ #include <libusb.h>
+@@ -1025,9 +1027,24 @@ bool BridgeManager::SendFile(FILE *file, unsigned int destination, unsigned int
+ 		return (false);
+ 	}
+ 
+-	FileSeek(file, 0, SEEK_END);
+-	unsigned long fileSize = (unsigned long)FileTell(file);
+-	FileRewind(file);
++	struct stat fileStat;
++	unsigned long fileSize;
++	if (fstat(fileno(file), &fileStat) == 0 && S_ISFIFO(fileStat.st_mode))
++	{
++		const char *fifoSize = getenv("HEIMDALL_FIFO_SIZE");
++		if (!fifoSize)
++		{
++			Interface::PrintError("FIFO input requires HEIMDALL_FIFO_SIZE!\n");
++			return (false);
++		}
++		fileSize = (unsigned long)strtoull(fifoSize, nullptr, 10);
++	}
++	else
++	{
++		FileSeek(file, 0, SEEK_END);
++		fileSize = (unsigned long)FileTell(file);
++		FileRewind(file);
++	}
+ 
+ 	ResponsePacket *fileTransferResponse = new ResponsePacket(ResponsePacket::kResponseTypeFileTransfer);
+ 	success = ReceivePacket(fileTransferResponse);
+diff --git a/heimdall/source/FlashAction.cpp b/heimdall/source/FlashAction.cpp
+index c2aa92b..06acd9a 100644
+--- a/heimdall/source/FlashAction.cpp
++++ b/heimdall/source/FlashAction.cpp
+@@ -20,6 +20,8 @@
+ 
+ // C Standard Library
+ #include <stdio.h>
++#include <stdlib.h>
++#include <sys/stat.h>
+ 
+ // Heimdall
+ #include "Arguments.h"
+@@ -123,9 +125,25 @@ static bool openFiles(Arguments& arguments, vector<PartitionFile>& partitionFile
+ 				return (false);
+ 			}
+ 
+-			FileSeek(file, 0, SEEK_END);
+-			unsigned long fileSize = (unsigned long)FileTell(file);
+-			FileRewind(file);
++			struct stat fileStat;
++			unsigned long fileSize;
++			if (fstat(fileno(file), &fileStat) == 0 && S_ISFIFO(fileStat.st_mode))
++			{
++				const char *fifoSize = getenv("HEIMDALL_FIFO_SIZE");
++				if (!fifoSize)
++				{
++					Interface::PrintError("FIFO input \"%s\" requires HEIMDALL_FIFO_SIZE\n", stringArgument->GetValue().c_str());
++					FileClose(file);
++					return (false);
++				}
++				fileSize = (unsigned long)strtoull(fifoSize, nullptr, 10);
++			}
++			else
++			{
++				FileSeek(file, 0, SEEK_END);
++				fileSize = (unsigned long)FileTell(file);
++				FileRewind(file);
++			}
+ 
+ 			partitionFiles.push_back(PartitionFile(argumentName.c_str(), file, fileSize));
+ 		}
+diff --git a/heimdall/source/ResponsePacket.h b/heimdall/source/ResponsePacket.h
+index a73061d..61630f5 100644
+--- a/heimdall/source/ResponsePacket.h
++++ b/heimdall/source/ResponsePacket.h
+@@ -23,6 +23,7 @@
+ 
+ // Heimdall
+ #include "InboundPacket.h"
++#include <cstdio>
+ 
+ namespace Heimdall
+ {
+@@ -65,6 +66,9 @@ namespace Heimdall
+ 			virtual bool Unpack(void)
+ 			{
+ 				unsigned int receivedResponseType = UnpackInteger(0);
++				unsigned int receivedWord2 = UnpackInteger(4);
++				fprintf(stderr, "ResponsePacket: expected type=0x%08x got type=0x%08x word2=0x%08x size=%u\n",
++					responseType, receivedResponseType, receivedWord2, GetReceivedSize());
+ 				if (receivedResponseType != responseType)
+ 				{
+ 					responseType = receivedResponseType;
+diff --git a/heimdall/source/SendFilePartPacket.h b/heimdall/source/SendFilePartPacket.h
+index b829e11..3b9afa8 100644
+--- a/heimdall/source/SendFilePartPacket.h
++++ b/heimdall/source/SendFilePartPacket.h
+@@ -37,16 +37,10 @@ namespace Heimdall
+ 			SendFilePartPacket(FILE *file, unsigned long size) : OutboundPacket(size)
+ 			{
+ 				memset(data, 0, size);
+-
+-				unsigned long position = (unsigned long)FileTell(file);
+-
+-				FileSeek(file, 0, SEEK_END);
+-				unsigned long fileSize = (unsigned long)FileTell(file);
+-				FileSeek(file, position, SEEK_SET);
+-
+-				// min(fileSize, size)
+-				unsigned long bytesToRead = (fileSize < size) ? fileSize - position : size;
+-				fread(data, 1, bytesToRead, file);
++				// Sequential read works for regular files and non-seekable FIFOs.
++				// At EOF, the remaining bytes stay zero padded.
++				size_t bytesRead = fread(data, 1, size, file);
++				(void)bytesRead;
+ 			}
+ 
+ 			SendFilePartPacket(unsigned char *buffer, unsigned int size) : OutboundPacket(size)

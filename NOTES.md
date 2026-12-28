@@ -1,5 +1,78 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q SPARSE USERDATA READY; WAITING FOR POWER-CYCLE (2026-12-28) <<<
+
+**Raw USERDATA failure decoded.** `research/flash-userdata-retry4.log`
+shows the phone accepted the first 30 MiB slice of the raw HFS+ image
+(`begin` 0x66/0 ack, 30 part acks 0..0x1d, commit 0x66/0 ack) then
+rejected the **second** 30 MiB slice commit with an 8-byte packet
+`type=0xffffffff word2=0x00000003` (and the same for end-session). In
+samloader-rs `LokeError::from_status(3)` is `PitGptMismatch` ("PIT and
+GPT do not match (code: 3)"); odin4 logs it as `BOOTLOADER_FAIL
+(code=3)`. So the first 30 MiB of `userdata` was likely written, and
+raw USERDATA flashing stops at the second slice commit.
+
+**Android sparse is the workaround.** Marker284's gts7xllite notes report
+the same raw-`userdata` "PIT and GPT do not match" failure and that
+converting `userdata` with `img2simg` (Android sparse) makes it flash.
+More evidence on our own firmware: the stock A525F AP tar's
+`userdata.img.lz4` decompresses to a standard Android sparse image
+(magic `0xed26ff3a`, v1.0, 28/12-byte headers, 4096-byte blocks, 51
+chunks, 4 GiB expanded; RAW/DONT_CARE/FILL). Standard 28/12 headers are
+what this firmware uses (`simg_samsungify` 32/16 headers are for much
+older devices).
+
+Built a streaming sparse encoder, `tools/a52q-sparse.c` (host has only
+~10 GiB free; sparse output is 12,145,433,824 B = 11.31 GiB so it cannot
+be stored on disk):
+- Raw image `/Users/mtthw/iosroot-build/ios16-root-20H392.img`: 4,194,304
+  blocks × 4096 = 17,179,869,184 B expanded.
+- Sparse output: 28,743 chunks, 12,145,033,216 B RAW + 5,034,835,968 B
+  FILL represented inline, total 12,145,433,824 B. Zero blocks are
+  emitted as **FILL 0** (not DONT_CARE) so old userdata is explicitly
+  overwritten; RAW chunks capped at 8 MiB, FILL at 64 MiB.
+- Full stream verified by decoding back to raw and hashing
+  (`tools/a52q-sparse-check.py`, record in
+  `research/sparse-userdata-verify.log`): SHA256
+  `6d5ba85bdabedf639be457d7f9d5750b9d68bc9e3d4bd557384950f97aa9a53a`,
+  matching the raw HFS+ image.
+- Patched local Heimdall 2.2.2 accepts a FIFO for a partition if
+  `HEIMDALL_FIFO_SIZE=<bytes>` is set and reads file parts sequentially
+  (`tools/a52q-heimdall-fifo.patch`, built at
+  `/tmp/heimdall-src/build/bin/heimdall`; patch also keeps the earlier
+  `ResponsePacket` raw type/word2 logging).
+
+**Flash attempt at 14:57 failed at handshake before any data was sent:**
+`ERROR: Failed to receive handshake response. Result: -7`
+(`research/flash-sparse-root-0083.log`). This is the expected hung
+download-mode state left over from the failed raw session; no BOOT or
+USERDATA write from this attempt. **Next action: user power-cycles the
+phone into download mode** (hold Vol Down + Power ~10 s to power off,
+then Vol Down + Vol Up + plug USB-C, press Vol Up at warning), then run:
+
+```
+rm -f /tmp/a52q-userdata.sparse.fifo
+mkfifo /tmp/a52q-userdata.sparse.fifo
+/tmp/sparse_stream /Users/mtthw/iosroot-build/ios16-root-20H392.img emit \
+    > /tmp/a52q-userdata.sparse.fifo 2>/tmp/sparse_flash_emit.stats &
+HEIMDALL_FIFO_SIZE=12145433824 python3 /tmp/tsrun.py \
+    research/flash-sparse-root-0083.log \
+    /tmp/heimdall-src/build/bin/heimdall flash \
+    --BOOT out/a52q-xnu-root-0083.img \
+    --USERDATA /tmp/a52q-userdata.sparse.fifo \
+    --skip-size-check --no-reboot --verbose
+```
+
+(`/tmp/sparse_stream` is compiled from `tools/a52q-sparse.c`; rebuild
+with `cc -O2 -o /tmp/sparse_stream tools/a52q-sparse.c` if missing.
+`/tmp/tsrun.py` only adds timestamps on a pty; plain `2>&1 | tee ...`
+works too.) Expect 4 BOOT sequences (96 MiB) and 387 USERDATA sequences;
+watch the first two USERDATA commits for whether sparse is accepted.
+After a successful flash, boot `out/a52q-xnu-root-0083.img` (already
+flashed by the same command) and capture screen + USB net live log. If
+sparse still returns status 3, next step is inspecting PIT filesys/GPT
+state and trying the samloader-rs/odin4 sender.
+
 ### >>> A52Q USERDATA FLASH FAILED; PATCH 0083 KERNEL BUILT (2026-12-28) <<<
 
 **CI run 52158250261 (macos-15-intel, commit 90c1be5, patch 0083)
