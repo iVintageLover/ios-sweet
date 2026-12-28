@@ -1,6 +1,39 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
-### >>> A52Q SPARSE USERDATA READY; WAITING FOR POWER-CYCLE (2026-12-28) <<<
+### >>> A52Q SPARSE BOOT + USERDATA FLASH SUCCEEDED; REBOOT TO TEST (2026-12-28) <<<
+
+**Sparse BOOT + USERDATA flash SUCCEEDED** (`research/flash-sparse-root-0083-retry1.log`,
+15:10:47–15:19:20): after the user power-cycled the phone into Download
+Mode, the session handshake worked and Heimdall streamed from the FIFO:
+- `BOOT upload successful` at 15:10:53 (4 sequences, 96 MiB);
+- `USERDATA upload successful` at 15:19:20 (387 sequences of 30 MiB =
+  11,610 MiB carried; stream was a 12,145,433,824 B sparse image with
+  28,743 chunks expanding to 16 GiB; emitter stats
+  `raw_blks=2965096 fill_blks=1229208 chunks=28743 sparse_size=12145433824
+  expanded=17179869184`).
+- Log has 784 `0x66` acks = 2 per sequence × 391 sequences + 2 flash
+  requests; **zero `0xffffffff` / error responses**, so every slice
+  commit including the final ones was accepted by the bootloader.
+- **Ending session timed out** (`libusb error -7` after `Empty bulk
+  transfer after sending packet failed`); Heimdall exited 1 after both
+  uploads had already succeeded. The phone was still USB-enumerated as
+  `Samsung SM6150` (Download Mode) at 15:20. This is only a failed
+  end-session/reboot handshake; it did not undo the flash.
+
+**State now:** `BOOT` holds `out/a52q-xnu-root-0083.img` (patch-0083
+kernel, `rd=ufsroot0 ... ufsrw=1 rootrw=1 sweetusb=2`) and `USERDATA`
+holds the sparse HFS+ iOS 16.7.16 root image (16 GiB expanded at PIT
+block `0x304e00`). **Next step: force-reboot the phone out of Download
+Mode** (hold Vol Down + Power ~10 s, or Power ~10 s; let it boot
+normally/unplug-replug if needed). Then watch for XNU boot, USB
+CDC-ECM Ethernet (`02:00:5e:77:ee:01`), and capture live log with
+`tools/a52q-usbnet.sh research/live-a52q.log` (needs sudo for
+`ifconfig <iface> inet 192.168.7.1/24 up`). Screenshot/camera of screen
+also useful if USB live log still fails. If UFS/HFS mount works, iOS
+root boot is next; if not, inspect `SWEET UFS` / HFS messages and
+re-check userdata contents.
+
+#### Sparse preparation details (earlier 2026-12-28)
 
 **Raw USERDATA failure decoded.** `research/flash-userdata-retry4.log`
 shows the phone accepted the first 30 MiB slice of the raw HFS+ image
