@@ -1,5 +1,44 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q USERDATA FLASH FAILED; PATCH 0083 KERNEL BUILT (2026-12-28) <<<
+
+**CI run 52158250261 (macos-15-intel, commit 90c1be5, patch 0083)
+SUCCEEDED** after 1h19m (`gh run view 52158250261 --repo
+iVintageLover/ios-sweet`). Artifacts `xnu-kernel` and `xnu-buildtree`
+exist; download in progress to `research/ci-52158250261/`. Next: verify
+SHA, build `rd=ufsroot0 sweetusb=2` image with patch-0083 kernel, test
+USB live log, then boot root once USERDATA is written.
+
+**First USERDATA flash attempt failed** (`research/flash-userdata-a52q-root.log`):
+combined `heimdall flash --BOOT out/a52q-xnu-root-0082.img --USERDATA
+/Users/mtthw/iosroot-build/ios16-root-20H392.img --skip-size-check
+--no-reboot`. BOOT uploaded completely (`BOOT upload successful`);
+USERDATA printed `0%` then `ERROR: Failed to confirm end of file transfer
+sequence!` and `ERROR: USERDATA upload failed!`; session close also
+failed (`Failed to receive session end confirmation!`).
+- Per Heimdall 2.2.2 source, all 30 × 1 MiB part packets of the first
+  30 MiB sequence succeeded (each needs a part-index response), the
+  `EndPhoneFileTransferPacket` was sent, then no `ResponsePacket` arrived
+  within `fileTransferSequenceTimeout` = 120 s. Whether the phone wrote
+  the first 30 MiB before failing is unknown; whether userdata was
+  altered at all is unknown.
+- Immediate retry without power-cycle failed at handshake:
+  `ERROR: Failed to receive handshake response. Result: -7`
+  (`research/flash-userdata-retry1.log`); `heimdall detect` later no
+  longer saw the device at all. Download-mode protocol is hung; phone
+  must be power-cycled and re-entered into download mode before retrying.
+- Suspects to test on the next retry (with `--verbose --usb-log-level
+  debug` to capture timing and libusb errors): (a) >120 s device-side
+  erase/write latency on first sequence, (b) macOS Apple Silicon USB
+  pipe stall on large transfers — `aljosasavic/heimdall-apple-silicon`
+  fork adds `libusb_clear_halt()` on `LIBUSB_ERROR_PIPE` in
+  `SendBulkTransfer`/`ReceiveBulkTransfer` (stock v2.2.2 source in
+  `/tmp/heimdall-src` lacks it; our `~/.local/bin/heimdall` is stock
+  arm64 v2.2.2), (c) PIT `USERDATA` block count 0 / device-side
+  handling.
+- Power-cycle into download mode: hold Vol Down + Power ~10 s to power
+  off, then Vol Down + Vol Up + plug USB-C, press Vol Up at warning.
+
 ### >>> A52Q iOS 16 ROOT IMAGE BUILT (2026-12-27) <<<
 
 User freed disk space on the Mac (55 GiB free). IPSW found at
