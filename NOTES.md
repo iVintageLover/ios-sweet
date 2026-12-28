@@ -1,5 +1,48 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q FIRST UFS-ROOT BOOT HANGS IN USB PROBE; NO-USB TEST IMAGE READY (2026-12-28) <<<
+
+**First boot from the flashed 0083 root image** (`rd=ufsroot0 ... sweetusb=2`,
+BOOT `out/a52q-xnu-root-0083.img`, sparse USERDATA root) reached the seed
+init and printed (screen text is a circular ring: `fbcon` wraps rows, so
+physical order crosses the wrap point):
+
+- `SWEET UFS: "userdata" on LUN 0: first block 0x304e00, 109029 MiB,
+  read-write, DMA at 0xc3288000` — UFS partition now read-write.
+- `SWEET LOG: console log to the last 4100 KiB of the partition (block
+  0x1da2fde)` — persistent console log thread started.
+- `SWEET KEYS/TOUCH: disabled`, then `SWEET USB: GDSC usb30_prim
+  0xf0222000 (on)`, all 7 USB clocks on (master 0x4221, sleep/utmi/
+  cfg-noc-axi/aggre-axi 0x1, ahb2phy 0xb, clkref 0x1), DWC3 v3.30a
+  (GSNPSID 0x5533330a, GCTL 0x00102000, GUSB2PHYCFG 0x2500, DCFG
+  0x804, DCTL 0x00f00000, DSTS 0x00520004, DALEPENA 0, GEVNTADR 0,
+  GHWPARAMS0 0x4020400a).
+- `SWEET USB: soft reset done after 1 ms`, `GUSB2PHYCFG 0x2500 ->
+  0x2400 (clear SUSPHY/ENBLSLPM)`, then **still `ep0 cmd 0x1 timeout`
+  (SETEPCONFIG)** -> `endpoint 0 setup failed`. `ue0` was created and
+  `SWEET NET: kernel_task ue0 add address 192.168.7.2` / `ue0
+  192.168.7.2/24 up (err 0)` printed, but the host never saw USB because
+  ep0 setup failed.
+- **Latest visible line is `SWEET USB: endpoint 0 setup failed`. Nothing
+  after it appeared: no `running`, no `QUSB2 PLL_STATUS`, no HFS/root
+  messages. Likely hang in the next statement of `sweet_usb_probe`:
+  mapping/reading the hardcoded sweet QUSB2 base `0x088e2000` (a52q PHY
+  is `qusb@88e3000`), or elsewhere in USB probe.** Either way, root mount
+  has not even run yet (`sweet_usb_probe()` is called from
+  `sweet_ufs_rootdev()` before returning the root device). USERDATA write
+  is unverified at filesystem level until we boot past USB.
+
+**Immediate hardware test image (no new CI kernel needed):**
+`out/a52q-xnu-root-0083-nousb.img` (SHA256
+`28098d5eec31eecf7fa528c8f412f8ab0b3db89fdc3122076dbe8f0421acf193`,
+same kernel/ADT/cmdline as 0083 root image but `sweetusb=0`) skips the
+entire USB probe so HFS mount/iOS boot can be tested. Also in
+`out/AP_a52q_root_0083_nousb.tar`. **Next: flash BOOT with this image
+only** (power-cycle to Download Mode; do not touch USERDATA), reboot, and
+read the screen. If HFS mounts, we have validated the sparse USERDATA
+root; then fix USB in patch 0084 (QUSB2 base per board + DWC3 v3.30a
+SETEPCONFIG timeout) and test live log.
+
 ### >>> A52Q SPARSE BOOT + USERDATA FLASH SUCCEEDED; REBOOT TO TEST (2026-12-28) <<<
 
 **Sparse BOOT + USERDATA flash SUCCEEDED** (`research/flash-sparse-root-0083-retry1.log`,
