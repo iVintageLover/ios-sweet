@@ -1,5 +1,44 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q REACHED iOS BOOT SCREEN (APPLE LOGO + LOADING BAR) (2026-12-29) <<<
+
+**Hardware milestone:** after booting the flashed no-USB image
+`out/a52q-xnu-root-0083-nousb.img` (`rd=ufsroot0 ... ufsrw=1 rootrw=1
+sweetusb=0`), the user reports the screen showed **an Apple logo with a
+loading bar**. That is the iOS DataMigration/progress UI drawn by
+`backboardd` through our framebuffer path, the same screen sweet shows
+when its root image boots. It proves, on a52q hardware:
+
+- the sparse Android-sparse USERDATA write at PIT block `0x304e00`
+  expanded intact to the 16 GiB HFS+ image (`cs`/mount succeeded);
+- XNU mounted the HFS+ root and launched `/sbin/launchd` and
+  `backboardd`;
+- the patch-0082 kernel + unmodified `out/a52q.adt` display path works.
+
+**Important caveat:** the current root image is the plain
+`mkiosroot.sh` build (`/Users/mtthw/iosroot-build/ios16-root-20H392.img`,
+no `tools/sweet-root-tweaks.py`), so it runs DataMigration/Setup like a
+fresh iOS install (sweet's notes: ~1 h at `cpus=1`, and it repeats on
+every boot if interrupted because `LastSystemVersion`/migration tweaks
+are absent). With `sweetusb=0` there is also no USB live log, touch or
+keys in this image. **Leave the phone powered while the bar runs and
+report whether the bar advances or the screen changes** (takes a while).
+If it stays on the same screen for >1.5 h the likely next move is to
+flash a `sweet-root-tweaks.py`-patched root image (requires user
+confirmation before touching USERDATA; host has only ~10 GiB free, so
+rebuild/stream rather than store a second 16 GiB file).
+
+**USB root cause narrowed further:** a52q's QUSB2 PHY is `qusb@88e3000`
+(DT `qcom,qusb2phy-v2`), while `0x088e2000` is the EUD block
+(`qcom,msm-eud@88e0000`). The previous image (`sweetusb=2`) read the
+hardcoded sweet QUSB2 address `0x088e2000` after ep0 setup failed, which
+is why the boot stopped printing there and never reached root. Patch
+0084 must select the PHY base per board, initialize/check the QUSB2 PLL
+with the a52q DT init-seq, and fix DWC3 v3.30a endpoint-command setup
+(`DEPSTARTCFG` -> `SETTRANSFRESOURCE` -> `SETEPCONFIG`, clear
+`GUSB2PHYCFG` SUSPHY/ENBLSLPM around endpoint commands, full core init
+like Linux).
+
 ### >>> A52Q FIRST UFS-ROOT BOOT HANGS IN USB PROBE; NO-USB TEST IMAGE READY (2026-12-28) <<<
 
 **First boot from the flashed 0083 root image** (`rd=ufsroot0 ... sweetusb=2`,
