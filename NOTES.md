@@ -1,5 +1,40 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q PATCH 0084 COMMITTED; CI BUILD RUNNING (2026-12-30) <<<
+
+**Patch 0084 committed/pushed as `1b9986f`** (`a52q: board-select QUSB2 PHY
+and init DWC3 like Linux`), touching:
+- `xnu/patches/0084-sweet-usb-a52q-qusb2-dwc3-init.patch` (634 lines):
+  `/sweet-usb` ADT lookup (board QUSB2 base, efuse, GCC reset offset, Linux
+  qusb2-v2 reg-offset order, a52q DTBO init-seq, hird/lpm quirks); maps PHY
+  before gadget start; `ud_epcmd()` saves/clears/restores `GUSB2PHYCFG`
+  `SUSPHY|ENBLSLPM` around commands (5000x1us poll, status/timeout print);
+  Linux-like `dwc3_phy_setup`, `qusb2_phy_init` (GCC reset pulse, PWR_CTRL1,
+  init-seq writes, efuse PORT_TUNE1 tune, PLL check), core soft reset,
+  global control / device mode, event buffers, GUCTL1/2, NUMP/IGNSTRMPP,
+  `DEPSTARTCFG` -> `SETTRANSFRESOURCE` per endpoint -> `SETEPCONFIG`; sets
+  DEVTEN after run setup; connect-done HS/FS LPM block + ep0/ep1 modify;
+  ECM endpoint SETEPCONFIG keeps `XFER_COMPLETE_EN` bit8 (event thread
+  consumes type 1) and interrupt bInterval_m1=8. Sweet has no init-seq /
+  efuse / reset in `/sweet-usb`, so it keeps ABL PHY state; default QUSB2
+  offsets/base remain sweet's.
+- `tools/boards.py`, `tools/mkadt.py`: emit `/sweet-usb` board node (sweet
+  `qusb2=0x088e2000` only; a52q `0x088e3000`, efuse `0x0780258` bits
+  0x19/3, GCC reset `0x26000`, 12 reg offsets, 36-word DTBO init-seq,
+  hird-threshold `0x10`, has-lpm-erratum, dis-u2-susphy, dis-enblslpm).
+- Verified locally: `tools/validate-repo.py` passes (84 patches); patch
+  applies cleanly to baseline 0083 and byte-matches the working
+  `sweet_usb.c`; `tools/xnu-cc.py` syntax check (using `/usr/bin/clang`,
+  Apple clang 21) reports 0 of 1 files failed.
+- **CI:** xnu push run **52754793284** (workflow `xnu`, headSha `1b9986f`)
+  is in progress; a52q-shim run 52754793226 also ran. Once xnu artifact
+  `xnu-kernel` finishes: download, copy to `out/kernel.development-0084.sweet`,
+  build `out/a52q-xnu-root-0084.img` (`rd=ufsroot0 ... sweetusb=2`) and
+  `out/a52q-xnu-root-0084-nousb.img` (`sweetusb=0`) with
+  `tools/a52q-xnu.sh` (note `out/a52q.adt` was rebuilt with the `/sweet-usb`
+  node; `ADT_BUILT=1` skips rebuild), flash BOOT only (preserve USERDATA),
+  then capture USB enumeration / run `tools/a52q-usbnet.sh`.
+
 ### >>> A52Q REACHED iOS BOOT SCREEN (APPLE LOGO + LOADING BAR) (2026-12-29) <<<
 
 **Hardware milestone:** after booting the flashed no-USB image
