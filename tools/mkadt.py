@@ -222,6 +222,32 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', dram=None, no_fbc
         ('reg', u64(ufs, prof['ufs_size'])),
     ])
 
+    # bsd/dev/sweet_usb.c: board QUSB2 PHY facts (base, optional efuse/reset/
+    # init sequence). sweet has only the reg base, so its PHY is only probed.
+    usb_props = [ph(), ('compatible', cstr('qcom,qusb2phy-v2')),
+                 ('reg', u64(prof['qusb2'], prof.get('qusb2_size', 0x400)))]
+    if 'qusb2_efuse' in prof:
+        usb_props += [
+            ('efuse', u64(prof['qusb2_efuse'], prof.get('qusb2_efuse_size', 4))),
+            ('efuse-bit-pos', u32(prof['qusb2_efuse_bit_pos'])),
+            ('efuse-num-bits', u32(prof['qusb2_efuse_num_bits'])),
+        ]
+    if 'qusb2_gcc_reset' in prof:
+        usb_props.append(('gcc-reset', u32(prof['qusb2_gcc_reset'])))
+    if 'qusb2_reg_offset' in prof:
+        usb_props.append(('reg-offset', u32(*prof['qusb2_reg_offset'])))
+    if 'qusb2_init_seq' in prof:
+        usb_props.append(('init-seq', u32(*prof['qusb2_init_seq'])))
+    if 'usb_hird_threshold' in prof:
+        usb_props.append(('hird-threshold', u32(prof['usb_hird_threshold'])))
+    if prof.get('usb_has_lpm_erratum'):
+        usb_props.append(('has-lpm-erratum', u32(1)))
+    if prof.get('usb_dis_u2_susphy'):
+        usb_props.append(('dis-u2-susphy', u32(1)))
+    if prof.get('usb_dis_enblslpm'):
+        usb_props.append(('dis-enblslpm', u32(1)))
+    usb = [node('sweet-usb', usb_props)]
+
     # pmap_compute_max_asids requires the node even when no overrides are set.
     # An absent pmap-max-asids property selects XNU's own MAX_ASIDS default.
     # No effaceable storage: keybagd then reads /private/var/keybags/systembag.kb
@@ -259,7 +285,7 @@ def build(seed=None, qemu=False, highmem=False, board='sweet', dram=None, no_fbc
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
     ], [chosen, defaults, cpus, arm_io] + ([] if no_fbcon else [fbcon]) +
-        [buttons, pram] + product + ([] if qemu else [ufs]))
+        [buttons, pram] + product + ([] if qemu else [ufs] + usb))
 
 
 if __name__ == '__main__':

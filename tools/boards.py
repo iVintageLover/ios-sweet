@@ -31,6 +31,10 @@ BOARDS = {
         timebase=19200000,
         ufs=0x01d84000,
         ufs_size=0x3000,
+        # QUSB2 PHY (sweet: sdm845-style wrapper, PHY left powered by ABL).
+        # No DT init sequence retained for sweet; the driver only probes it.
+        qusb2=0x088e2000,
+        qusb2_size=0x400,
         # 6 GB variant: 2 GB low bank + 3.95 GB usable high bank.
         high_phys_base=0x100000000,
         high_mem_size=0xfcc00000,
@@ -61,6 +65,32 @@ BOARDS = {
         # atoll.dtsi ufshc@1d84000 (+ ICE @1d90000, unused by the driver).
         ufs=0x01d84000,
         ufs_size=0x3000,
+        # atoll.dtsi qusb@88e3000: QUSB2 PHY (0x88e2000 is EUD, not PHY),
+        # efuse tune1 at 0x780258 bits 0x19/3, GCC_QUSB2PHY_PRIM_BCR at
+        # 0x26000. reg-offset order is Linux enum qusb_phy_reg (v2).
+        # init-seq is the stock DTBO overlay (merged DTB on normal boot),
+        # which overrides the boot DTB values.
+        qusb2=0x088e3000,
+        qusb2_size=0x400,
+        qusb2_efuse=0x0780258,
+        qusb2_efuse_size=4,
+        qusb2_efuse_bit_pos=0x19,
+        qusb2_efuse_num_bits=3,
+        qusb2_gcc_reset=0x26000,
+        qusb2_reg_offset=(0x240, 0x1a0, 0x210, 0x230, 0xa8, 0x254,
+                          0x198, 0x27c, 0x280, 0x284, 0x288, 0x2a0),
+        qusb2_init_seq=(0x23, 0x210, 0x03, 0x04, 0x7c, 0x18c, 0x80, 0x2c,
+                        0x0a, 0x184, 0x19, 0xb4, 0x40, 0x194, 0x18, 0x198,
+                        0x21, 0x214, 0x08, 0x220, 0x58, 0x224, 0x46, 0x240,
+                        0x2b, 0x244, 0xca, 0x248, 0x00, 0x24c, 0x03, 0x250,
+                        0x30, 0x23c, 0x22, 0x210),
+        # dwc3@a600000: snps,has-lpm-erratum, snps,hird-threshold = [10]
+        # (0x10), dis_u2_susphy_quirk, dis_enblslpm_quirk; dtbo sets
+        # maximum-speed = "high-speed".
+        usb_hird_threshold=0x10,
+        usb_has_lpm_erratum=True,
+        usb_dis_u2_susphy=True,
+        usb_dis_enblslpm=True,
         # Measured by the 2026-12-11 probe (4 GB part, three banks):
         #   0x80000000 + 0x3dd00000, 0xc0000000 + 0x40000000,
         #   0x100000000 + 0x80000000   (3.92 GB usable, 0xbdd00000..0xc0000000

@@ -1,0 +1,634 @@
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -21,6 +21,7 @@
+ #include <vm/pmap.h>
+ #include <vm/vm_kern.h>
+ #include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
+ #include <kern/locks.h>
+ #include <sys/kpi_mbuf.h>
+ #include <sys/kpi_socket.h>
+@@ -39,7 +40,7 @@
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ void sweet_usb_probe(void);
+-static void sweet_usb_gadget_start(vm_offset_t dwc);
++static void sweet_usb_gadget_start(vm_offset_t dwc, vm_offset_t gcc, vm_offset_t phy);
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ 
+ #define GCC_PA                  0x00100000
+@@ -63,9 +64,45 @@ static const struct {
+ 
+ #define DWC3_PA                 0x0a600000
+ #define DWC3_SIZE               0x0000d000
++/* sweet defaults if the ADT has no /sweet-usb node */
+ #define QUSB2_PA                0x088e2000
+ #define QUSB2_SIZE              0x00000400
+ 
++#define QUSB2_REG_NUM           12
++#define SWEET_USB_INIT_MAX      64      /* u32 words, value/offset pairs */
++
++/* QUSB2 register offsets in Linux qusb_phy_reg enum order. */
++static const uint32_t qusb2_default_reg[QUSB2_REG_NUM] = {
++	0x240, 0x1a0, 0x210, 0x230, 0xa8, 0x254,
++	0x198, 0x27c, 0x280, 0x284, 0x288, 0x2a0,
++};
++
++#define QREG_PORT_TUNE1             0
++#define QREG_PLL_COMMON_STATUS_ONE  1
++#define QREG_PWR_CTRL1              2
++#define QREG_DEBUG_CTRL2            8
++#define QREG_STAT5                  11
++
++static struct {
++	uint64_t qusb2_pa;
++	uint32_t qusb2_size;
++	bool     has_efuse;
++	uint64_t efuse_pa;
++	uint32_t efuse_size;
++	uint32_t efuse_bit_pos;
++	uint32_t efuse_bits;
++	uint32_t gcc_reset;             /* offset in GCC, 0 = no reset line */
++	uint32_t reg_off[QUSB2_REG_NUM];
++	bool     has_init_seq;
++	uint32_t init_seq[SWEET_USB_INIT_MAX];
++	uint32_t init_seq_len;          /* u32 words (even) */
++	uint32_t hird_threshold;
++	bool     has_lpm_erratum;
++	bool     dis_u2_susphy;
++	bool     dis_enblslpm;
++	bool     dis_u3_susphy;
++} usb_board;
++
+ static uint32_t
+ usb_rd(vm_offset_t base, uint32_t off)
+ {
+@@ -74,6 +111,97 @@ usb_rd(vm_offset_t base, uint32_t off)
+ 	return v;
+ }
+ 
++static void
++usb_wr(vm_offset_t base, uint32_t off, uint32_t v)
++{
++	*(volatile uint32_t *)(base + off) = v;
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++static void
++sweet_usb_board_info(void)
++{
++	DTEntry node;
++	void const *prop;
++	unsigned int size;
++
++	usb_board.qusb2_pa = QUSB2_PA;
++	usb_board.qusb2_size = QUSB2_SIZE;
++	usb_board.hird_threshold = 12;
++	memcpy(usb_board.reg_off, qusb2_default_reg, sizeof(usb_board.reg_off));
++	if (SecureDTLookupEntry(NULL, "/sweet-usb", &node) != kSuccess) {
++		return;
++	}
++	if (SecureDTGetProperty(node, "reg", &prop, &size) == kSuccess &&
++	    size >= 2 * sizeof(uint64_t)) {
++		uint64_t reg[2];
++		memcpy(reg, prop, sizeof(reg));
++		usb_board.qusb2_pa = reg[0];
++		usb_board.qusb2_size = (uint32_t)reg[1];
++	}
++	if (SecureDTGetProperty(node, "efuse", &prop, &size) == kSuccess &&
++	    size >= 2 * sizeof(uint64_t)) {
++		uint64_t reg[2];
++		memcpy(reg, prop, sizeof(reg));
++		usb_board.has_efuse = true;
++		usb_board.efuse_pa = reg[0];
++		usb_board.efuse_size = (uint32_t)reg[1];
++	}
++	if (SecureDTGetProperty(node, "efuse-bit-pos", &prop, &size) == kSuccess &&
++	    size >= sizeof(uint32_t)) {
++		memcpy(&usb_board.efuse_bit_pos, prop, sizeof(uint32_t));
++	}
++	if (SecureDTGetProperty(node, "efuse-num-bits", &prop, &size) == kSuccess &&
++	    size >= sizeof(uint32_t)) {
++		memcpy(&usb_board.efuse_bits, prop, sizeof(uint32_t));
++	}
++	if (SecureDTGetProperty(node, "gcc-reset", &prop, &size) == kSuccess &&
++	    size >= sizeof(uint32_t)) {
++		memcpy(&usb_board.gcc_reset, prop, sizeof(uint32_t));
++	}
++	if (SecureDTGetProperty(node, "reg-offset", &prop, &size) == kSuccess &&
++	    size >= QUSB2_REG_NUM * sizeof(uint32_t)) {
++		memcpy(usb_board.reg_off, prop, sizeof(usb_board.reg_off));
++	}
++	if (SecureDTGetProperty(node, "init-seq", &prop, &size) == kSuccess && size >= 8) {
++		uint32_t n = size / sizeof(uint32_t);
++		if (n > SWEET_USB_INIT_MAX) {
++			n = SWEET_USB_INIT_MAX;
++		}
++		memcpy(usb_board.init_seq, prop, n * sizeof(uint32_t));
++		usb_board.init_seq_len = n & ~1u;
++		usb_board.has_init_seq = usb_board.init_seq_len != 0;
++	}
++	if (SecureDTGetProperty(node, "hird-threshold", &prop, &size) == kSuccess &&
++	    size >= sizeof(uint32_t)) {
++		memcpy(&usb_board.hird_threshold, prop, sizeof(uint32_t));
++	}
++	if (SecureDTGetProperty(node, "has-lpm-erratum", &prop, &size) == kSuccess &&
++	    size >= sizeof(uint32_t)) {
++		uint32_t v = 0;
++		memcpy(&v, prop, sizeof(uint32_t));
++		usb_board.has_lpm_erratum = v != 0;
++	}
++	if (SecureDTGetProperty(node, "dis-u2-susphy", &prop, &size) == kSuccess &&
++	    size >= sizeof(uint32_t)) {
++		uint32_t v = 0;
++		memcpy(&v, prop, sizeof(uint32_t));
++		usb_board.dis_u2_susphy = v != 0;
++	}
++	if (SecureDTGetProperty(node, "dis-enblslpm", &prop, &size) == kSuccess &&
++	    size >= sizeof(uint32_t)) {
++		uint32_t v = 0;
++		memcpy(&v, prop, sizeof(uint32_t));
++		usb_board.dis_enblslpm = v != 0;
++	}
++	if (SecureDTGetProperty(node, "dis-u3-susphy", &prop, &size) == kSuccess &&
++	    size >= sizeof(uint32_t)) {
++		uint32_t v = 0;
++		memcpy(&v, prop, sizeof(uint32_t));
++		usb_board.dis_u3_susphy = v != 0;
++	}
++}
++
+ void
+ sweet_usb_probe(void)
+ {
+@@ -86,6 +214,9 @@ sweet_usb_probe(void)
+ 	if (!enabled) {
+ 		return;
+ 	}
++	sweet_usb_board_info();
++	printf("SWEET USB: board QUSB2 0x%llx+0x%x%s\n", usb_board.qusb2_pa,
++	    usb_board.qusb2_size, usb_board.has_init_seq ? " (init-seq)" : "");
+ 	vm_offset_t gcc = ml_io_map(GCC_PA, GCC_SIZE);
+ 	if (gcc == 0) {
+ 		printf("SWEET USB: GCC map failed\n");
+@@ -117,14 +248,15 @@ sweet_usb_probe(void)
+ 	printf("SWEET USB: DWC3 GEVNTADR 0x%08x%08x GEVNTSIZ 0x%08x GEVNTCOUNT 0x%08x GHWPARAMS0 0x%08x\n",
+ 	    usb_rd(dwc, 0xc404), usb_rd(dwc, 0xc400), usb_rd(dwc, 0xc408), usb_rd(dwc, 0xc40c),
+ 	    usb_rd(dwc, 0xc140));
+-	if (enabled >= 2) {
+-		sweet_usb_gadget_start(dwc);
++	vm_offset_t phy = 0;
++	if (cbcr[5] & CBCR_CLK_ENABLE) {
++		phy = ml_io_map(usb_board.qusb2_pa, usb_board.qusb2_size);
++	} else {
++		printf("SWEET USB: ahb2phy clock off; QUSB2 PHY not mapped\n");
+ 	}
+-	if (!(cbcr[5] & CBCR_CLK_ENABLE)) {
+-		printf("SWEET USB: ahb2phy clock off; QUSB2 PHY not read\n");
+-		return;
++	if (enabled >= 2) {
++		sweet_usb_gadget_start(dwc, gcc, phy);
+ 	}
+-	vm_offset_t phy = ml_io_map(QUSB2_PA, QUSB2_SIZE);
+ 	if (phy == 0) {
+ 		return;
+ 	}
+@@ -132,7 +264,10 @@ sweet_usb_probe(void)
+ 	 * PLL_COMMON_STATUS_ONE 0x1a0, PWR_CTRL1 0x210, INTR_CTRL 0x230,
+ 	 * PLL_CORE_INPUT_OVERRIDE 0x0a8, TEST1 0x254. */
+ 	printf("SWEET USB: QUSB2 PLL_STATUS 0x%08x PWR_CTRL1 0x%08x PORT_TUNE1 0x%08x TEST1 0x%08x\n",
+-	    usb_rd(phy, 0x1a0), usb_rd(phy, 0x210), usb_rd(phy, 0x240), usb_rd(phy, 0x254));
++	    usb_rd(phy, usb_board.reg_off[QREG_PLL_COMMON_STATUS_ONE]),
++	    usb_rd(phy, usb_board.reg_off[QREG_PWR_CTRL1]),
++	    usb_rd(phy, usb_board.reg_off[QREG_PORT_TUNE1]),
++	    usb_rd(phy, usb_board.reg_off[5]));
+ }
+ 
+ /*
+@@ -178,8 +313,38 @@ sweet_usb_probe(void)
+ #define GUSB2PHYCFG             0xc200
+ #define   GUSB2PHYCFG_SUSPHY    (1u << 6)
+ #define   GUSB2PHYCFG_ENBLSLPM  (1u << 8)
++#define   GUSB2PHYCFG_ULPI_UTMI (1u << 4)
++#define   GUSB2PHYCFG_PHYIF_MASK (1u << 3)
++#define   GUSB2PHYCFG_USBTRDTIM_MASK (0xfu << 10)
++#define   USBTRDTIM_UTMI_8_BIT  9
++#define GUSB3PIPECTL            0xc2c0
++#define   GUSB3PIPECTL_UX_EXIT_PX (1u << 27)
++#define   GUSB3PIPECTL_SUSPHY   (1u << 17)
++#define GUCTL                   0xc12c
++#define GUCTL1                  0xc11c
++#define   GUCTL1_DEV_DECOUPLE_L1L2_EVT (1u << 31)
++#define   GUCTL1_DEV_FORCE_20_CLK_FOR_30_CLK (1u << 26)
++#define   GUCTL1_DEV_L1_EXIT_BY_HW (1u << 24)
++#define GUCTL2                  0xc19c
++#define   GUCTL2_RST_ACTBITLATER (1u << 14)
++#define GRXTHRCFG               0xc10c
++#define   GRXTHRCFG_PKTCNTSEL   (1u << 29)
++#define GHWPARAMS0              0xc140
++#define GHWPARAMS1              0xc144
++#define GHWPARAMS7              0xc15c
++#define DCFG_LPM_CAP            (1u << 22)
++#define DCFG_IGNSTRMPP          (1u << 23)
++#define DCFG_NUMP_MASK          (0x1fu << 17)
+ #define DCTL_RUN_STOP   (1u << 31)
+ #define DCTL_CSFTRST    (1u << 30)
++#define DCTL_HIRD_THRES_MASK (0x1fu << 24)
++#define DCTL_HIRD_THRES(n) ((uint32_t)(n) << 24)
++#define DCTL_NYET_THRES_MASK (0xfu << 20)
++#define DCTL_NYET_THRES(n) ((uint32_t)(n) << 20)
++#define DCTL_KEEP_CONNECT (1u << 19)
++#define DCTL_L1_HIBER_EN (1u << 18)
++#define DCTL_TSTCTRL_MASK (0xfu << 1)
++#define DCTL_ULSTCHNGREQ_MASK (0xfu << 5)
+ #define DSTS_DEVCTRLHLT (1u << 22)
+ 
+ #define DEPCMD_SETEPCONFIG      1
+@@ -273,24 +438,45 @@ ud_sleep_ms(unsigned ms)
+ static int
+ ud_epcmd(unsigned ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2)
+ {
++	uint32_t saved_cfg = 0;
++	uint32_t cfg = dwc_rd(GUSB2PHYCFG);
++
++	/*
++	 * DWC3 3.30a programming guide 3.2.2 / Linux dwc3_send_gadget_ep_cmd:
++	 * in HS/FS mode GUSB2PHYCFG.ENBLSLPM and SUSPHY must be clear while
++	 * an endpoint command executes. Save/clear them, restore afterwards.
++	 */
++	if (cfg & (GUSB2PHYCFG_SUSPHY | GUSB2PHYCFG_ENBLSLPM)) {
++		saved_cfg = cfg & (GUSB2PHYCFG_SUSPHY | GUSB2PHYCFG_ENBLSLPM);
++		dwc_wr(GUSB2PHYCFG, cfg & ~saved_cfg);
++	}
+ 	dwc_wr(DEPCMDPAR0(ep), p0);
+ 	dwc_wr(DEPCMDPAR1(ep), p1);
+ 	dwc_wr(DEPCMDPAR2(ep), p2);
+ 	dwc_wr(DEPCMD(ep), cmd | DEPCMD_CMDACT);
+-	for (int i = 0; i < 1000; i++) {
++	int ret = -1;
++	bool done = false;
++	for (int i = 0; i < 5000; i++) {
+ 		uint32_t v = dwc_rd(DEPCMD(ep));
+ 		if (!(v & DEPCMD_CMDACT)) {
+ 			uint32_t status = (v >> 12) & 0xf;
++			done = true;
+ 			if (status) {
+ 				printf("SWEET USB: ep%u cmd 0x%x status %u\n", ep, cmd & 0xf, status);
+-				return -1;
++			} else {
++				ret = 0;
+ 			}
+-			return 0;
++			break;
+ 		}
+ 		delay(1);
+ 	}
+-	printf("SWEET USB: ep%u cmd 0x%x timeout\n", ep, cmd & 0xf);
+-	return -1;
++	if (!done) {
++		printf("SWEET USB: ep%u cmd 0x%x timeout\n", ep, cmd & 0xf);
++	}
++	if (saved_cfg) {
++		dwc_wr(GUSB2PHYCFG, dwc_rd(GUSB2PHYCFG) | saved_cfg);
++	}
++	return ret;
+ }
+ 
+ /* One TRB (at DMA offset trb) on physical endpoint ep. */
+@@ -403,14 +589,17 @@ ud_configure(void)
+ 	if (ud.configured) {
+ 		return;
+ 	}
+-	if (ud_epcmd(0, DEPCMD_DEPSTARTCFG | (2u << 16), 0, 0, 0) ||
+-	    ud_epcmd(EP_RX, DEPCMD_SETEPCONFIG, (2u << 1) | (512u << 3), (1u << 8) | ((uint32_t)EP_RX << 25), 0) ||
+-	    ud_epcmd(EP_RX, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+-	    ud_epcmd(EP_TX, DEPCMD_SETEPCONFIG, (2u << 1) | (512u << 3) | (1u << 17), (1u << 8) | ((uint32_t)EP_TX << 25), 0) ||
+-	    ud_epcmd(EP_TX, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+-	    ud_epcmd(EP_INT, DEPCMD_SETEPCONFIG, (3u << 1) | (16u << 3) | (2u << 17),
+-	    (1u << 8) | (8u << 16) | ((uint32_t)EP_INT << 25), 0) ||
+-	    ud_epcmd(EP_INT, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
++	/* Transfer resources were assigned at start_config (all eps); just
++	 * enable the ECM endpoints. Our event thread consumes XferComplete
++	 * (type 1) on EP_RX/EP_TX, so keep XFER_COMPLETE_EN (bit 8); FIFO
++	 * number = ep >> 1 for IN endpoints and bInterval_m1 = min(bInterval
++	 * - 1, 13) = 8 for the interrupt endpoint (bInterval 9). */
++	if (ud_epcmd(EP_RX, DEPCMD_SETEPCONFIG, (2u << 1) | (512u << 3),
++	    (1u << 8) | ((uint32_t)EP_RX << 25), 0) ||
++	    ud_epcmd(EP_TX, DEPCMD_SETEPCONFIG, (2u << 1) | (512u << 3) | ((uint32_t)(EP_TX >> 1) << 17),
++	    (1u << 8) | ((uint32_t)EP_TX << 25), 0) ||
++	    ud_epcmd(EP_INT, DEPCMD_SETEPCONFIG, (3u << 1) | (16u << 3) | ((uint32_t)(EP_INT >> 1) << 17),
++	    (1u << 8) | (8u << 16) | ((uint32_t)EP_INT << 25), 0)) {
+ 		printf("SWEET USB: data endpoints setup failed\n");
+ 		return;
+ 	}
+@@ -714,16 +903,40 @@ ud_event(uint32_t ev)
+ 	if (ev & 1) {                   /* device event */
+ 		uint32_t type = (ev >> 8) & 0xf;
+ 		if (type == 1) {        /* USB reset */
++			uint32_t dctl = dwc_rd(DCTL) & ~DCTL_TSTCTRL_MASK;
++			dwc_wr(DCTL, dctl & ~DCTL_ULSTCHNGREQ_MASK);
+ 			dwc_wr(DCFG, dwc_rd(DCFG) & ~(0x7fu << 3));
++			ud.configured = false;
++			ud.state = EP0_SETUP;
+ 			printf("SWEET USB: bus reset\n");
+ 		} else if (type == 2) { /* connect done */
+ 			uint32_t speed = dwc_rd(DSTS) & 7;
+-			/* ep0 max packet: 64 at high/full speed (modify action) */
+-			ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
+-			    (1u << 8) | (1u << 10) | (0u << 25), 0);
+-			ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
+-			    (1u << 8) | (1u << 10) | (1u << 25), 0);
+-			printf("SWEET USB: connected, speed %u\n", speed);
++			/* Linux dwc3_gadget_conndone_interrupt: at HS/FS enable
++			 * USB2 LPM capability and program HIRD/NYET thresholds. */
++			if (speed == 0 || speed == 1) {   /* high/full speed */
++				uint32_t reg = dwc_rd(DCFG);
++				reg |= DCFG_LPM_CAP;
++				dwc_wr(DCFG, reg);
++				uint32_t dctl = dwc_rd(DCTL);
++				dctl &= ~(DCTL_HIRD_THRES_MASK | DCTL_L1_HIBER_EN);
++				dctl |= DCTL_HIRD_THRES(usb_board.hird_threshold);
++				if (usb_board.has_lpm_erratum) {
++					dctl |= DCTL_NYET_THRES(0x0f);
++				}
++				dwc_wr(DCTL, dctl & ~DCTL_ULSTCHNGREQ_MASK);
++				/* ep0 max packet: 64 at HS/FS (modify action) */
++				if (ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
++				    (1u << 8) | (1u << 10) | (0u << 25), 0) ||
++				    ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
++				    (1u << 8) | (1u << 10) | (1u << 25), 0)) {
++					printf("SWEET USB: ep0 modify failed after connect\n");
++				}
++			} else {
++				uint32_t dctl = dwc_rd(DCTL) & ~DCTL_HIRD_THRES_MASK;
++				dwc_wr(DCTL, dctl & ~DCTL_ULSTCHNGREQ_MASK);
++			}
++			printf("SWEET USB: connected, speed %u DCFG 0x%08x DCTL 0x%08x\n",
++			    speed, dwc_rd(DCFG), dwc_rd(DCTL));
+ 		} else if (type == 0) {
+ 			printf("SWEET USB: disconnect\n");
+ 		}
+@@ -853,9 +1066,75 @@ ud_log_thread(void *arg __unused, wait_result_t wr __unused)
+ }
+ 
+ static void
+-sweet_usb_gadget_start(vm_offset_t dwc)
++sweet_usb_qusb2_init(vm_offset_t gcc, vm_offset_t phy)
++{
++	if (phy == 0) {
++		printf("SWEET USB: QUSB2 not mapped; PHY init skipped\n");
++		return;
++	}
++	if (!usb_board.has_init_seq && !usb_board.has_efuse && !usb_board.gcc_reset) {
++		printf("SWEET USB: QUSB2 no board init data; keep ABL PHY state\n");
++		return;
++	}
++	printf("SWEET USB: QUSB2 before: PLL_STATUS 0x%08x PWR_CTRL1 0x%08x PORT_TUNE1 0x%08x\n",
++	    usb_rd(phy, usb_board.reg_off[QREG_PLL_COMMON_STATUS_ONE]),
++	    usb_rd(phy, usb_board.reg_off[QREG_PWR_CTRL1]),
++	    usb_rd(phy, usb_board.reg_off[QREG_PORT_TUNE1]));
++
++	/* Linux phy-msm-qusb-v2 qusb_phy_init(): phy_reset = GCC_QUSB2PHY_PRIM_BCR. */
++	if (usb_board.gcc_reset) {
++		usb_wr(gcc, usb_board.gcc_reset, 1);
++		delay(120);
++		usb_wr(gcc, usb_board.gcc_reset, 0);
++		printf("SWEET USB: QUSB2 reset via GCC+0x%x\n", usb_board.gcc_reset);
++	}
++
++	/* Disable PHY, run the DT init sequence (value/offset pairs, no delay). */
++	uint32_t pwr = usb_rd(phy, usb_board.reg_off[QREG_PWR_CTRL1]);
++	usb_wr(phy, usb_board.reg_off[QREG_PWR_CTRL1], pwr | 1u);
++	for (uint32_t i = 0; i + 1 < usb_board.init_seq_len; i += 2) {
++		usb_wr(phy, usb_board.init_seq[i + 1], usb_board.init_seq[i]);
++	}
++	printf("SWEET USB: QUSB2 init-seq %u words written\n", usb_board.init_seq_len);
++
++	if (usb_board.has_efuse) {
++		uint64_t base = usb_board.efuse_pa & ~(uint64_t)0xfff;
++		uint32_t off = (uint32_t)(usb_board.efuse_pa - base);
++		vm_size_t len = (off + usb_board.efuse_size + 0xfffu) & ~(vm_size_t)0xfff;
++		vm_offset_t em = ml_io_map(base, len);
++		if (em != 0) {
++			uint32_t efuse = usb_rd(em, off);
++			uint32_t mask = usb_board.efuse_bits >= 32 ?
++			    0xffffffffu : ((1u << usb_board.efuse_bits) - 1u);
++			uint32_t tune = (efuse >> usb_board.efuse_bit_pos) & mask;
++			uint32_t reg = usb_rd(phy, usb_board.reg_off[QREG_PORT_TUNE1]) & 0xff;
++			reg = (reg & 0x0f) | ((tune << 4) & 0xff);
++			usb_wr(phy, usb_board.reg_off[QREG_PORT_TUNE1], reg);
++			printf("SWEET USB: QUSB2 efuse 0x%08x tune1 0x%x -> PORT_TUNE1 0x%02x\n",
++			    efuse, tune, reg);
++		} else {
++			printf("SWEET USB: QUSB2 efuse map failed\n");
++		}
++	}
++
++	/* Clear POWER_DOWN, wait for PLL, check CORE_READY_STATUS. */
++	pwr = usb_rd(phy, usb_board.reg_off[QREG_PWR_CTRL1]);
++	usb_wr(phy, usb_board.reg_off[QREG_PWR_CTRL1], pwr & ~1u);
++	delay(160);
++	uint32_t pll = usb_rd(phy, usb_board.reg_off[QREG_PLL_COMMON_STATUS_ONE]) & 0xff;
++	usb_wr(phy, usb_board.reg_off[QREG_DEBUG_CTRL2], 0x4);
++	uint32_t stat5 = usb_rd(phy, usb_board.reg_off[QREG_STAT5]) & 0xff;
++	printf("SWEET USB: QUSB2 %s: PLL_COMMON_STATUS_ONE 0x%02x STAT5 0x%02x PWR_CTRL1 0x%08x PORT_TUNE1 0x%08x\n",
++	    (pll & 1) ? "PLL ready" : "PLL NOT READY", pll, stat5,
++	    usb_rd(phy, usb_board.reg_off[QREG_PWR_CTRL1]),
++	    usb_rd(phy, usb_board.reg_off[QREG_PORT_TUNE1]));
++}
++
++static void
++sweet_usb_gadget_start(vm_offset_t dwc, vm_offset_t gcc, vm_offset_t phy)
+ {
+ 	thread_t thread;
++	uint32_t hw0, hw1, hw7;
+ 
+ 	ud.dwc = dwc;
+ 	if (kmem_alloc_contig(kernel_map, &ud.dma, UD_SIZE, PAGE_MASK, 0, 0,
+@@ -870,53 +1149,135 @@ sweet_usb_gadget_start(vm_offset_t dwc)
+ 	ud.dma_pa = ptoa_64(pn);
+ 	ud_if_create();
+ 
+-	/* Device controller soft reset (PHY and global setup stay as ABL left them). */
+-	dwc_wr(DCTL, DCTL_CSFTRST);
++	hw0 = dwc_rd(GHWPARAMS0);
++	hw1 = dwc_rd(GHWPARAMS1);
++	hw7 = dwc_rd(GHWPARAMS7);
++
++	/* Linux dwc3_phy_setup(): both boards are DWC3 > 1.94a (sweet 3.20a,
++	 * a52q 3.30a). UX_EXIT_PX clear; SUSPHY set then cleared for DRD
++	 * (GHWPARAMS0.MODE == 2) or dis_u3_susphy. GUSB2PHYCFG: UTMI 8-bit,
++	 * USBTRDTIM 9, SUSPHY cleared for DRD/dis_u2_susphy, ENBLSLPM cleared
++	 * only for dis_enblslpm (a52q), otherwise set. */
++	uint32_t mode = hw0 & 3;        /* GHWPARAMS0.MODE, 2 = DRD */
++	uint32_t pipectl = dwc_rd(GUSB3PIPECTL);
++	pipectl &= ~GUSB3PIPECTL_UX_EXIT_PX;
++	pipectl |= GUSB3PIPECTL_SUSPHY;
++	if (mode == 2 || usb_board.dis_u3_susphy) {
++		pipectl &= ~GUSB3PIPECTL_SUSPHY;
++	}
++	dwc_wr(GUSB3PIPECTL, pipectl);
++	uint32_t phycfg = dwc_rd(GUSB2PHYCFG);
++	phycfg &= ~(GUSB2PHYCFG_ULPI_UTMI | GUSB2PHYCFG_PHYIF_MASK |
++	    GUSB2PHYCFG_USBTRDTIM_MASK);
++	phycfg |= USBTRDTIM_UTMI_8_BIT << 10;
++	phycfg |= GUSB2PHYCFG_SUSPHY;
++	if (mode == 2 || usb_board.dis_u2_susphy) {
++		phycfg &= ~GUSB2PHYCFG_SUSPHY;
++	}
++	if (usb_board.dis_enblslpm) {
++		phycfg &= ~GUSB2PHYCFG_ENBLSLPM;
++	} else {
++		phycfg |= GUSB2PHYCFG_ENBLSLPM;
++	}
++	dwc_wr(GUSB2PHYCFG, phycfg);
++	printf("SWEET USB: core phy setup GUSB2PHYCFG 0x%08x GUSB3PIPECTL 0x%08x GHWPARAMS0 0x%08x\n",
++	    dwc_rd(GUSB2PHYCFG), dwc_rd(GUSB3PIPECTL), hw0);
++
++	/* PHY init happens between phy_setup and core soft reset on Linux. */
++	sweet_usb_qusb2_init(gcc, phy);
++
++	/* dwc3_core_soft_reset(): set CSFTRST while clearing RUN_STOP. */
++	uint32_t dctl = dwc_rd(DCTL);
++	dctl |= DCTL_CSFTRST;
++	dctl &= ~DCTL_RUN_STOP;
++	dwc_wr(DCTL, dctl & ~DCTL_ULSTCHNGREQ_MASK);
+ 	int i;
+-	for (i = 0; i < 500 && (dwc_rd(DCTL) & DCTL_CSFTRST); i++) {
+-		delay(1000);
++	for (i = 0; i < 1000; i++) {
++		if (!(dwc_rd(DCTL) & DCTL_CSFTRST)) {
++			break;
++		}
++		delay(1);
+ 	}
+-	printf("SWEET USB: soft reset %s after %d ms, GCTL 0x%08x DCFG 0x%08x\n",
+-	    (dwc_rd(DCTL) & DCTL_CSFTRST) ? "STUCK" : "done", i, dwc_rd(GCTL), dwc_rd(DCFG));
++	printf("SWEET USB: soft reset %s after %d checks, GCTL 0x%08x DCFG 0x%08x\n",
++	    (dwc_rd(DCTL) & DCTL_CSFTRST) ? "STUCK" : "done", i,
++	    dwc_rd(GCTL), dwc_rd(DCFG));
+ 	if (dwc_rd(DCTL) & DCTL_CSFTRST) {
+ 		return;
+ 	}
+ 
+-	/* DWC3 3.30a (a52q) requires SUSPHY and ENBLSLPM clear before endpoint
+-	 * commands at HS/FS speed (programming guide 3.2.2; Linux does this in
+-	 * dwc3_send_gadget_ep_cmd). ABL leaves ENBLSLPM set on a52q
+-	 * (GUSB2PHYCFG 0x2500), which made ep0 SETEPCONFIG time out. */
+-	uint32_t phycfg = dwc_rd(GUSB2PHYCFG);
+-	uint32_t newcfg = phycfg & ~(GUSB2PHYCFG_SUSPHY | GUSB2PHYCFG_ENBLSLPM);
+-	if (newcfg != phycfg) {
+-		dwc_wr(GUSB2PHYCFG, newcfg);
+-		printf("SWEET USB: GUSB2PHYCFG 0x%08x -> 0x%08x (clear SUSPHY/ENBLSLPM)\n",
+-		    phycfg, newcfg);
++	/* dwc3_core_setup_global_control() + dwc3_set_prtcap(DEVICE). */
++	uint32_t gctl = dwc_rd(GCTL);
++	gctl &= ~(3u << 4);                     /* SCALEDOWN */
++	if (((hw1 >> 24) & 3) == 1) {           /* EN_PWROPT_CLK */
++		gctl &= ~1u;                    /* DSBLCLKGTNG */
+ 	}
++	gctl &= ~(1u << 3);                     /* DISSCRAMBLE */
++	gctl &= ~(3u << 12);
++	gctl |= (2u << 12);                     /* PRTCAPDIR_DEVICE */
++	dwc_wr(GCTL, gctl);
+ 
++	/* dwc3_event_buffers_setup(): size without INTMASK bit, count cleared. */
+ 	dwc_wr(GEVNTADRLO, (uint32_t)(ud.dma_pa + UD_EVT));
+ 	dwc_wr(GEVNTADRHI, (uint32_t)((ud.dma_pa + UD_EVT) >> 32));
+-	dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);     /* interrupt masked: polled */
+-	dwc_wr(GEVNTCOUNT, dwc_rd(GEVNTCOUNT) & 0xffff);
++	dwc_wr(GEVNTSIZ, UD_EVT_SIZE);
++	dwc_wr(GEVNTCOUNT, 0);
+ 	ud.evt_pos = 0;
+ 
+-	/* High speed, address 0 */
+-	uint32_t dcfg = dwc_rd(DCFG) & ~(7u | (0x7fu << 3));
+-	dwc_wr(DCFG, dcfg | 0);
+-	/* Events: disconnect, USB reset, connect done */
+-	dwc_wr(DEVTEN, 0x7);
+-
+-	/* Endpoint 0 OUT/IN: start config, control type, max packet 512 until connect done. */
+-	if (ud_epcmd(0, DEPCMD_DEPSTARTCFG, 0, 0, 0) ||
+-	    ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (512u << 3), (1u << 8) | (1u << 10) | (0u << 25), 0) ||
+-	    ud_epcmd(0, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+-	    ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (512u << 3), (1u << 8) | (1u << 10) | (1u << 25), 0) ||
+-	    ud_epcmd(1, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
++	/* GUCTL2.RST_ACTBITLATER for DWC3 >= 3.10a (both boards); GUCTL1 for
++	 * >= 2.90a/3.00a, max speed high-speed -> force 20 clk for 30 clk. */
++	uint32_t guctl2 = dwc_rd(GUCTL2);
++	guctl2 |= GUCTL2_RST_ACTBITLATER;
++	dwc_wr(GUCTL2, guctl2);
++	uint32_t guctl1 = dwc_rd(GUCTL1);
++	guctl1 |= GUCTL1_DEV_L1_EXIT_BY_HW | GUCTL1_DEV_DECOUPLE_L1L2_EVT |
++	    GUCTL1_DEV_FORCE_20_CLK_FOR_30_CLK;
++	dwc_wr(GUCTL1, guctl1);
++
++	/* __dwc3_gadget_start(): GRXTHRCFG.PKTCNTSEL clear, NUMP, IGNSTRMPP. */
++	uint32_t rxthr = dwc_rd(GRXTHRCFG);
++	rxthr &= ~GRXTHRCFG_PKTCNTSEL;
++	dwc_wr(GRXTHRCFG, rxthr);
++	uint32_t ram2_depth = (hw7 >> 16) & 0xffff;
++	uint32_t mdwidth = (hw0 >> 8) & 0xff;
++	uint32_t rxbytes = ram2_depth * mdwidth / 8;
++	uint32_t nump = rxbytes > 40 ? (rxbytes - 40) / 1024 : 0;
++	if (nump > 16) {
++		nump = 16;
++	}
++	uint32_t dcfg = dwc_rd(DCFG);
++	dcfg &= ~(DCFG_NUMP_MASK | DCFG_IGNSTRMPP | 7u | (0x7fu << 3));
++	dcfg |= (nump << 17) | DCFG_IGNSTRMPP;
++	dwc_wr(DCFG, dcfg);
++	printf("SWEET USB: NUMP %u (ram2_depth %u mdwidth %u) DCFG 0x%08x GCTL 0x%08x GUCTL1 0x%08x GUCTL2 0x%08x\n",
++	    nump, ram2_depth, mdwidth, dwc_rd(DCFG), dwc_rd(GCTL), dwc_rd(GUCTL1),
++	    dwc_rd(GUCTL2));
++
++	/* Linux start_config: DEPSTARTCFG (zero params), then assign a transfer
++	 * resource to every allocated endpoint before any SETEPCONFIG. */
++	if (ud_epcmd(0, DEPCMD_DEPSTARTCFG, 0, 0, 0)) {
++		printf("SWEET USB: DEPSTARTCFG failed\n");
++		return;
++	}
++	static const unsigned alloc_eps[] = { 0, 1, EP_RX, EP_TX, EP_INT };
++	for (unsigned e = 0; e < sizeof(alloc_eps) / sizeof(alloc_eps[0]); e++) {
++		if (ud_epcmd(alloc_eps[e], DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
++			printf("SWEET USB: transfer resource ep%u failed\n", alloc_eps[e]);
++			return;
++		}
++	}
++	/* Endpoint 0 OUT/IN: control, max packet 512 until connect done. */
++	if (ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (512u << 3),
++	    (1u << 8) | (1u << 10) | (0u << 25), 0) ||
++	    ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (512u << 3),
++	    (1u << 8) | (1u << 10) | (1u << 25), 0)) {
+ 		printf("SWEET USB: endpoint 0 setup failed\n");
+ 		return;
+ 	}
+-	dwc_wr(DALEPENA, 0x3);
++	dwc_wr(DALEPENA, dwc_rd(DALEPENA) | 0x3);
+ 	ud_start_setup();
++	/* Linux dwc3_gadget_enable_irq(): all device events except SOF/EOP. */
++	dwc_wr(DEVTEN, 0x00000e57);
++	printf("SWEET USB: DEVTEN 0x%08x\n", dwc_rd(DEVTEN));
+ 
+ 	vm_offset_t qs = ml_io_map(QSCRATCH_PA, 0x100);
+ 	if (qs != 0) {
+@@ -930,11 +1291,16 @@ sweet_usb_gadget_start(vm_offset_t dwc)
+ 		    usb_rd(qs, QSCRATCH_HS_PHY_CTRL), usb_rd(qs, QSCRATCH_SS_PHY_CTRL));
+ 	}
+ 
+-	dwc_wr(DCTL, dwc_rd(DCTL) | DCTL_RUN_STOP);
+-	for (i = 0; i < 500 && (dwc_rd(DSTS) & DSTS_DEVCTRLHLT); i++) {
++	/* dwc3_gadget_run_stop(true): clear KEEP_CONNECT, set RUN_STOP. */
++	dctl = dwc_rd(DCTL);
++	dctl &= ~(DCTL_KEEP_CONNECT | DCTL_ULSTCHNGREQ_MASK);
++	dctl |= DCTL_RUN_STOP;
++	dwc_wr(DCTL, dctl);
++	for (i = 0; i < 2000 && (dwc_rd(DSTS) & DSTS_DEVCTRLHLT); i++) {
+ 		delay(1000);
+ 	}
+-	printf("SWEET USB: running (DSTS 0x%08x after %d ms), DMA at 0x%llx\n", dwc_rd(DSTS), i, ud.dma_pa);
++	printf("SWEET USB: running (DSTS 0x%08x after %d ms, DCTL 0x%08x), DMA at 0x%llx\n",
++	    dwc_rd(DSTS), i, dwc_rd(DCTL), ud.dma_pa);
+ 	if (kernel_thread_start(ud_thread, NULL, &thread) == KERN_SUCCESS) {
+ 		thread_deallocate(thread);
+ 	}
