@@ -1,5 +1,60 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q BOOTED THROUGH LOADING BAR TO USERLAND CONSOLE; 0084 KERNEL READY (2026-12-31) <<<
+
+**User report (2026-12-31):** the Apple logo loading bar on
+`out/a52q-xnu-root-0083-nousb.img` **finished loading**, then the screen
+switched to kernel console text looping on:
+```
+SWEET AKS: coreduetd sel 17 arg0 0 in 1/0 out 0/4096 -> 0x0
+SWEET AKS: securityd sel 18 arg0 0 in 2/32 out 1/40 -> 0xe00002c7
+exec xpcproxy / exec bluetoothd / exec fairplayd.H2 ...
+```
+This is a major milestone: the plain iOS 16.7.16 root finished
+DataMigration and launched the main userland daemons (coreduetd,
+securityd, bluetoothd, fairplayd.H2, intelligenceplatformd,
+online-auth-agent, etc.). It is not a panic; the console is flooded by
+the unused AKS selector 17 (coreduetd, expected on our stub
+AppleKeyStore), unsupported selector 18 from securityd
+(`0xe00002c7` = kIOReturnNotPermitted) and crash/respawn loops of
+daemons whose hardware/tweaks are absent (bluetoothd/fairplayd.H2,
+same as sweet before root tweaks). Kernel is still running with
+`-enable_kprintf_spam` and `sweetfb_noconsole=0`, so text covers the
+GUI. The plain root image lacks `tools/sweet-root-tweaks.py` (no
+Setup skip, migration preferences, CommCenter removal, audio/camera
+preload disable or SpringBoard BKNoWatchdogs).
+
+**CI run 52754793284 (xnu, headSha `1b9986f`, patch 0084) SUCCEEDED**
+(2026-12-30 12:58-13:07 UTC). Artifact `xnu-kernel` id 18243945522
+contains `kernel.development.sweet` (17,205,136 B, SHA256
+`2364dd079b10c77b83886d5bf39de58dd76614e5fd8f90e447d7df2592566fcb`,
+verified against artifact SHA256SUMS). Extracted kernel to
+`research/ci-52754793284/kernel.development.sweet` and copied to
+`out/kernel.development-0084.sweet`. (Full artifact download via
+GitHub Actions blob was slow; the kernel zip entry was extracted
+directly from the partial local-header zip stream.)
+
+**Patch-0084 test images built** with `tools/a52q-xnu.sh` and the
+normal `out/a52q.adt` (with `/sweet-usb`):
+- `out/a52q-xnu-root-0084.img` (SHA256
+  `2d76dd4c69bc6d6c674226a01721a0f2f8783969492d6fb648082b95f755325b`):
+  `rd=ufsroot0 ... ufsrw=1 rootrw=1 ... sweetusb=2` (USB enabled).
+- `out/a52q-xnu-root-0084-nousb.img` (SHA256
+  `7503ddea5133da4893c728ef8e7de036bbb92b54fa42f12e17ecccaebc4e461b`):
+  same with `sweetusb=0`.
+- tars: `out/AP_a52q_root_0084.tar`, `out/AP_a52q_root_0084_nousb.tar`.
+- build logs: `research/build-0084-usb.log`,
+  `research/build-0084-nousb.log`.
+
+**Next:** ask user to power-cycle phone into Download Mode and confirm
+flashing `out/a52q-xnu-root-0084.img` to BOOT only (USERDATA untouched),
+then reboot, watch for USB Ethernet `02:00:5e:77:ee:01`, and capture
+`tools/a52q-usbnet.sh research/live-a52q.log` (sudo for ifconfig).
+Then after user confirmation, build a `sweet-root-tweaks.py`-patched
+root image (skip DataMigration/Setup, remove CommCenter, disable
+VirtualAudio/MediaToolbox recorder, BKNoWatchdogs, seeded activation)
+and reflash USERDATA (use FIFO sparse stream; confirm destructive step).
+
 ### >>> A52Q PATCH 0084 COMMITTED; CI BUILD RUNNING (2026-12-30) <<<
 
 **Patch 0084 committed/pushed as `1b9986f`** (`a52q: board-select QUSB2 PHY
