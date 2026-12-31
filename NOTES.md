@@ -1,5 +1,47 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q PATCHED USERDATA FLASHED (skip DataMigration/Setup) (2026-12-31) <<<
+
+**User confirmed flashing the patched USERDATA** (phone in Download Mode).
+Patched the plain 16 GiB root image `/Users/mtthw/iosroot-build/ios16-root-20H392.img`
+in place inside a fresh Lima Ubuntu 24.04 vz VM (`hfsprogs` +
+`linux-modules-extra-6.8.0-155-generic`; host macOS cannot mount this HFSX
+image): `fsck.hfsplus -f -y`, `mount -t hfsplus -o loop,force`,
+`python3 tools/sweet-root-tweaks.py /mnt/iosroot`, unmount, `fsck.hfsplus -f -n`.
+Output in `research/tweaks-apply-0084.log`; fsck clean before/after.
+Result: 7 `_PanicOnCrash` renames, 2 CommCenter jobs removed, containers
+created, VirtualAudio.plugin disabled, 3 MediaToolbox recorder
+SubServerConfiguration `StartRecorderServer=false`, migration/SpringBoard/
+purplebuddy/managedconfiguration prefs written. Warning: no
+mobileactivationd system container existed yet in the plain image, so
+`data_ark.plist` seeding was skipped (container likely created on first
+boot; activation handled by ADT Hactivation branch, revisit if needed).
+Lima VM and its cache deleted afterwards to free host disk.
+
+Patched raw image SHA256:
+`5fa3d87ee800961d68d1c8670b3e2444cb593877118d470157047643d4e55384`
+(recorded in `research/patched-root-0084.sha256`); streaming sparse size
+`12,145,454,332` B (28,745 chunks: 2,965,101 RAW blocks, 1,229,203 FILL
+blocks). Rebuilt local FIFO-patched Heimdall v2.2.2 from
+`https://git.sr.ht/~grimler/Heimdall` tag `v2.2.2` with
+`tools/a52q-heimdall-fifo.patch` at `/private/tmp/heimdall-src/build/bin/heimdall`
+and `tools/a52q-sparse.c` at `/private/tmp/sparse_stream`.
+
+Flashed **USERDATA only** (BOOT remains `out/a52q-xnu-root-0084.img`,
+`sweetusb=2`, from earlier flash `research/flash-boot-0084.log`; USERDATA
+flash log `research/flash-sparse-root-0084-patched.log`): `USERDATA upload
+successful` at 17:29:21 UTC, 12,145,454,332-byte sparse stream consumed,
+100%; only the usual post-upload end-session 8-byte response timeout
+(same benign timeout as previous successful sparse flash). No BOOT or
+other partition touched. Phone still in Download Mode after flash.
+
+**Next:** user force-reboots phone out of Download Mode (Vol Down + Power
+~10 s), then on Mac runs `./tools/a52q-usbnet.sh research/live-a52q.log`
+(sudo password needed) to see whether patch-0084 USB CDC-ECM enumerates
+and capture the live log. With tweaks applied the phone should skip
+DataMigration/Setup and reach GUI/daemons much faster; verify USB
+enumeration, then diagnose remaining daemon/AKS loops from live log.
+
 ### >>> A52Q BOOTED THROUGH LOADING BAR TO USERLAND CONSOLE; 0084 KERNEL READY (2026-12-31) <<<
 
 **User report (2026-12-31):** the Apple logo loading bar on
