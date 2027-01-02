@@ -1,5 +1,40 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+### >>> A52Q RESTORED TO STOCK A525FXXU6DWE3 ANDROID (2027-01-02) <<<
+
+**User requested returning the phone to stock Android from
+`SAMFW/`** before giving it away, using the **regular `CSC`** (not
+`HOME_CSC`) for a factory reset. All five `.tar.md5` files in `SAMFW/`
+passed Samsung MD5 verification; the `A52Q_EUR_OPEN.pit` inside
+`CSC_OXM...` matched the saved device PIT (`backup/pit-a52q.txt`)
+entry-for-entry. Phone entered Download Mode and detected as
+`04E8:685D` / `SM6150`.
+
+Flashed via Heimdall v2.2.2 (fresh local build with the existing
+`tools/a52q-heimdall-fifo.patch`) in two `--no-reboot` / `--resume`
+sessions, using only the firmware tar images and their PIT partition
+names (no repartition, no PIT write):
+
+- Part 1 (`research/restore-stock-part1.log`, 17:25:08–17:29:09 UTC):
+  36 images — BL bootloaders (`XBL`, `XBL_CONFIG`, `AOP`, `TZ`, `HYP`,
+  `ABL`, `KEYMASTER`, `CMNLIB`, `CMNLIB64`, `DEVCFG`, `QUPFW`, `TOOLSFV`,
+  `STORSEC`, `VBMETA`, `UEFISECAPP`, `IMAGEFV`, `APDP`, `SECDATA`,
+  `BKSECAPP`, `VK`, `HDM`, `TZ_KG`, `APNHLOS`, `DSP`), AP (`BOOT`,
+  `RECOVERY`, `DTBO`, `VBMETA_SYSTEM`, `SUPER`, `PERSIST`, `MISC`), CP
+  (`MODEM`), regular CSC (`PRISM`, `OPTICS`, `CACHE`, `OMR`). All 36
+  reported `upload successful`; zero errors.
+- Part 2 (`research/restore-stock-part2.log`, 17:29:14–17:30:02 UTC):
+  stock coarse sparse `userdata.img` from AP streamed from the tar/lz4
+  through a FIFO (`1,616,257,672` bytes, `USERDATA upload successful`),
+  followed by `Rebooting device...`. Zero errors.
+
+All temp extracted images and the FIFO build were deleted afterward;
+host disk back to ~11 GiB free. Only `research/restore-stock-part*.log`
+remain. Next: confirm the phone boots stock Android (A525F setup
+wizard); iOS experiment artifacts remain on the host (including
+`/Users/mtthw/iosroot-build/ios16-root-20H392.img`, `out/`, `backup/`,
+`SAMFW/`) and were not deleted.
+
 ### >>> A52Q PATCHED USERDATA FLASHED (skip DataMigration/Setup) (2026-12-31) <<<
 
 **User confirmed flashing the patched USERDATA** (phone in Download Mode).
